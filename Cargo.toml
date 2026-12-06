@@ -1,6 +1,6 @@
 [package]
 name = "spawnck"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 description = "Check before you spawn: tells scripts, builds and AI agents whether the machine has room for more work"
