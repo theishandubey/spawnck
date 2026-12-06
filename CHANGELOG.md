@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A homepage at [spawnck.ishandubey.com](https://spawnck.ishandubey.com).
+
+### Changed
+
+- Install with `curl -fsSL https://spawnck.ishandubey.com/install | sh`; the raw GitHub URL still works.
+- CI skips the Rust jobs for changes that only touch the site.
+
+### Fixed
+
+- The Claude Code hook guide shows the wait message with its threshold, as spawnck prints it.
+
 ## [0.1.1] - 2026-12-07
 
 ### Added
