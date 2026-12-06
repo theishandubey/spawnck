@@ -1,4 +1,5 @@
 use crate::cli::{wait_for_room, Checker, Fail, Waited};
+use crate::lease::TTL_ONLY;
 use crate::out::{decision_json, json_str, OUT_BUF};
 use crate::units::{parse_needs, Needs};
 use serde_json::Value;
@@ -281,7 +282,7 @@ impl Server {
     fn tool_check(&mut self, args: &serde_json::Map<String, Value>) -> Result<(), String> {
         let needs = needs_arg(args)?;
         let lease = optional_int(args, "lease_s", 1, LEASE_MAX_S)?
-            .map(|s| (std::process::id(), Duration::from_secs(s)));
+            .map(|s| (TTL_ONLY, Duration::from_secs(s)));
         let (d, snap) = self
             .checker(args)?
             .decide(&needs, lease)
