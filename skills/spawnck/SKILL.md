@@ -11,7 +11,7 @@ spawnck answers go, wait or deny for new work, based on live memory, CPU, pressu
 
 1. If tools named `check`, `wait` and `top` from a spawnck MCP server are available, use them.
 2. Otherwise, if `command -v spawnck` succeeds, use the CLI with `--json`.
-3. Otherwise, tell the user spawnck is not installed and offer to install it with `curl -fsSL https://raw.githubusercontent.com/theishandubey/spawnck/main/install.sh | sh`. Do not install without their OK.
+3. Otherwise, tell the user spawnck is not installed and offer to install it with `curl -fsSL https://spawnck.ishandubey.com/install | sh`. Do not install without their OK.
 
 If the user wants MCP for this agent and the binary is installed, offer to register it, for example in Claude Code: `claude mcp add spawnck -- spawnck serve`. Register only with their OK.
 

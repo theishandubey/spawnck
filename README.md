@@ -17,6 +17,7 @@
 </p>
 
 <p align="center">
+  <a href="https://spawnck.ishandubey.com">Homepage</a> ·
   <a href="#install">Install</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#use-with-ai-agents">AI agents</a> ·
@@ -70,6 +71,12 @@ spawnck is one self-contained binary with nothing to install alongside it.
 ## Install
 
 Run this on Linux or macOS:
+
+```sh
+curl -fsSL https://spawnck.ishandubey.com/install | sh
+```
+
+If that address is unreachable, run the same script straight from GitHub:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/theishandubey/spawnck/main/install.sh | sh
