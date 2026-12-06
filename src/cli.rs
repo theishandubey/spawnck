@@ -15,6 +15,7 @@ usage:
   spawnck check [--needs SPEC] [--profile NAME] [--lease TTL] [--json] [--hook claude]
   spawnck run   [--needs SPEC] [--profile NAME] [--timeout DUR] -- <cmd> [args]
   spawnck wait  [--needs SPEC] [--profile NAME] [--timeout DUR] [--json]
+  spawnck top   [-n 10] [--by mem|cpu] [--group] [--json]
   spawnck status [--profile NAME] [--json]
   spawnck --version
 
@@ -53,6 +54,9 @@ struct Opts {
     json: bool,
     hook: bool,
     help: bool,
+    top_n: Option<usize>,
+    by_cpu: bool,
+    group: bool,
     command: Vec<OsString>,
 }
 
@@ -61,6 +65,7 @@ enum Cmd {
     Check,
     Run,
     Wait,
+    Top,
     Status,
 }
 
@@ -72,6 +77,7 @@ impl Cmd {
                 Cmd::Check => matches!(flag, "needs" | "profile" | "lease" | "json" | "hook"),
                 Cmd::Run => matches!(flag, "needs" | "profile" | "timeout"),
                 Cmd::Wait => matches!(flag, "needs" | "profile" | "timeout" | "json"),
+                Cmd::Top => matches!(flag, "n" | "by" | "group" | "json"),
                 Cmd::Status => matches!(flag, "profile" | "json"),
             }
     }
@@ -106,6 +112,7 @@ fn dispatch() -> Result<i32, Fail> {
             Some("check") => Cmd::Check,
             Some("run") => Cmd::Run,
             Some("wait") => Cmd::Wait,
+            Some("top") => Cmd::Top,
             Some("status") => Cmd::Status,
             _ => return Err(usage(format!("unknown command {v:?}"))),
         },
@@ -120,6 +127,9 @@ fn dispatch() -> Result<i32, Fail> {
         Cmd::Check => check(&o),
         Cmd::Run => run(o),
         Cmd::Wait => wait(&o),
+        Cmd::Top => {
+            crate::top::command(o.top_n.unwrap_or(10), o.by_cpu, o.group, o.json).map_err(internal)
+        }
         Cmd::Status => status(&o),
     }
 }
@@ -130,6 +140,7 @@ fn parse_opts(cmd: Cmd, p: &mut lexopt::Parser) -> Result<Opts, Fail> {
         let flag = match &arg {
             Long(name) => (*name).to_owned(),
             Short('h') => "help".into(),
+            Short('n') => "n".into(),
             Value(v) if cmd == Cmd::Run => {
                 o.command.push(v.clone());
                 o.command.extend(p.raw_args()?);
@@ -143,6 +154,17 @@ fn parse_opts(cmd: Cmd, p: &mut lexopt::Parser) -> Result<Opts, Fail> {
         match flag.as_str() {
             "help" => o.help = true,
             "json" => o.json = true,
+            "group" => o.group = true,
+            "n" => {
+                let v = string(p)?;
+                let n = v.parse::<usize>().ok().filter(|n| (1..=1000).contains(n));
+                o.top_n = Some(n.ok_or_else(|| usage(format!("bad -n {v:?}")))?);
+            }
+            "by" => match string(p)?.as_str() {
+                "mem" => o.by_cpu = false,
+                "cpu" => o.by_cpu = true,
+                other => return Err(usage(format!("bad --by {other:?} (use mem or cpu)"))),
+            },
             "needs" => o.needs = parse_needs(&string(p)?).map_err(usage)?,
             "profile" => o.profile = Some(string(p)?),
             "lease" => o.lease = Some(duration(p)?),

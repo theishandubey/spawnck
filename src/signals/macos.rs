@@ -94,6 +94,103 @@ fn sysctl<T: Copy>(name: &CStr) -> Option<T> {
     (rc == 0 && len == size_of::<T>()).then(|| unsafe { value.assume_init() })
 }
 
+pub struct ProcInfo {
+    pub ppid: u32,
+    pub comm: [u8; 16],
+    pub comm_len: usize,
+    pub rss: u64,
+    pub cpu_ns: u64,
+}
+
+pub struct Timebase {
+    numer: u64,
+    denom: u64,
+}
+
+impl Default for Timebase {
+    fn default() -> Timebase {
+        let mut info = mach2::mach_time::mach_timebase_info { numer: 1, denom: 1 };
+        unsafe { mach2::mach_time::mach_timebase_info(&mut info) };
+        Timebase {
+            numer: info.numer.max(1) as u64,
+            denom: info.denom.max(1) as u64,
+        }
+    }
+}
+
+impl Timebase {
+    fn to_ns(&self, ticks: u64) -> u64 {
+        (ticks as u128 * self.numer as u128 / self.denom as u128) as u64
+    }
+}
+
+pub fn list_pids(out: &mut Vec<i32>) {
+    let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let want = (n.max(0) as usize + 64).min(crate::top::MAX_PROCS);
+    out.clear();
+    out.resize(want, 0);
+    let bytes = (want * size_of::<i32>()) as i32;
+    let got = unsafe { libc::proc_listallpids(out.as_mut_ptr() as *mut libc::c_void, bytes) };
+    out.truncate(got.max(0) as usize);
+    out.retain(|&p| p > 0);
+}
+
+pub fn proc_info(pid: i32, tb: &Timebase) -> Option<ProcInfo> {
+    let mut bsd = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = size_of::<libc::proc_bsdinfo>() as i32;
+    let rc = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            bsd.as_mut_ptr() as *mut libc::c_void,
+            size,
+        )
+    };
+    if rc != size {
+        return None;
+    }
+    let bsd = unsafe { bsd.assume_init() };
+    let mut task = MaybeUninit::<libc::proc_taskinfo>::zeroed();
+    let size = size_of::<libc::proc_taskinfo>() as i32;
+    let rc = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTASKINFO,
+            0,
+            task.as_mut_ptr() as *mut libc::c_void,
+            size,
+        )
+    };
+    let (rss, cpu_ns) = if rc == size {
+        let t = unsafe { task.assume_init() };
+        (
+            t.pti_resident_size,
+            tb.to_ns(t.pti_total_user + t.pti_total_system),
+        )
+    } else {
+        (0, 0)
+    };
+    let mut comm = [0u8; 16];
+    for (dst, &src) in comm.iter_mut().zip(bsd.pbi_comm.iter()) {
+        *dst = src as u8;
+    }
+    let comm_len = comm.iter().position(|&b| b == 0).unwrap_or(comm.len());
+    Some(ProcInfo {
+        ppid: bsd.pbi_ppid,
+        comm,
+        comm_len,
+        rss,
+        cpu_ns,
+    })
+}
+
+pub fn proc_name(pid: i32, buf: &mut [u8]) -> usize {
+    let n =
+        unsafe { libc::proc_name(pid, buf.as_mut_ptr() as *mut libc::c_void, buf.len() as u32) };
+    n.max(0) as usize
+}
+
 pub fn peak_footprint(pid: i32) -> Option<(u64, u64)> {
     let mut info = MaybeUninit::<libc::rusage_info_v4>::zeroed();
     let rc = unsafe {
