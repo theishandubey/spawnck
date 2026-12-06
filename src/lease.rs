@@ -4,6 +4,7 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const MAX_LEASES: usize = 256;
@@ -38,15 +39,24 @@ impl Lease {
     }
 
     pub fn new(pid: u32, needs: &Needs, ttl: Duration) -> Lease {
+        static TAKEN: AtomicU64 = AtomicU64::new(0);
         let now = now_ms();
+        let taken = TAKEN.fetch_add(1, Ordering::Relaxed);
         Lease {
-            id: (now << 20) ^ pid as u64 ^ (std::process::id() as u64).rotate_left(40),
+            id: mix((now << 20)
+                ^ taken
+                ^ (pid as u64).rotate_left(20)
+                ^ (std::process::id() as u64).rotate_left(40)),
             pid,
             cpu_milli: (needs.cpu * 1000.0).round() as u32,
             mem: needs.mem,
             gpu: needs.gpu,
             expires_ms: now.saturating_add(u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX)),
         }
+    }
+
+    pub fn ttl_left(&self) -> Duration {
+        Duration::from_millis(self.expires_ms.saturating_sub(now_ms()))
     }
 
     fn encode(&self, out: &mut [u8]) {
@@ -164,20 +174,29 @@ impl Book {
             })
     }
 
-    pub fn add(&mut self, lease: Lease) -> Result<(), String> {
+    pub fn add(&mut self, lease: Lease) -> Result<bool, String> {
         if self.len == MAX_LEASES {
             let least = (0..self.len)
                 .min_by_key(|&i| self.leases[i].worth())
                 .unwrap_or(0);
             if lease.worth() <= self.leases[least].worth() {
-                return Ok(());
+                return Ok(false);
             }
             self.leases[least] = lease;
         } else {
             self.leases[self.len] = lease;
             self.len += 1;
         }
-        self.save()
+        self.save().map(|_| true)
+    }
+
+    pub fn release(&mut self, id: u64) -> Result<bool, String> {
+        let Some(i) = self.leases().iter().position(|l| l.id == id) else {
+            return Ok(false);
+        };
+        self.leases.copy_within(i + 1..self.len, i);
+        self.len -= 1;
+        self.save().map(|_| true)
     }
 
     fn save(&mut self) -> Result<(), String> {
@@ -192,6 +211,24 @@ impl Book {
             .and_then(|_| file.set_len(bytes.len() as u64))
             .map_err(|e| format!("writing leases: {e}"))
     }
+}
+
+fn mix(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+    x ^ (x >> 31)
+}
+
+pub fn lease_id(id: u64) -> String {
+    format!("{id:016x}")
+}
+
+pub fn parse_lease_id(s: &str) -> Result<u64, String> {
+    let hex = s.trim();
+    if hex.is_empty() || hex.len() > 16 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("bad lease id {s:?}"));
+    }
+    u64::from_str_radix(hex, 16).map_err(|_| format!("bad lease id {s:?}"))
 }
 
 pub fn lease_path() -> PathBuf {

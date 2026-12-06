@@ -41,16 +41,19 @@ If you cannot estimate, leave `needs` out and rely on the verdict.
 
 When you will spawn right away, reserve the resources so parallel callers cannot take them:
 
-- MCP: `check` with `needs` and `lease_s: 30`. A lease without `needs` reserves nothing.
-- CLI: `spawnck check --needs mem=2G --lease 30s --json`.
-- For a shell command, `spawnck run --needs mem=2G -- <command>` waits, reserves and runs in one step.
+- MCP: `check` with `needs` and `lease_s` set to how long you expect the job to take. A lease without `needs` reserves nothing.
+- CLI: `spawnck check --needs mem=2G --lease 2m --json`.
+- The reply's `lease.id` names the lease and `lease.ttl_s` says how long it lasts; the user's `lease_max` may shorten it.
+- When the job finishes early, release it: MCP `release` with `lease`, or `spawnck release <id>`. Otherwise it ends on its own.
+- For a shell command, `spawnck run --needs mem=2G --lease 2m -- <command>` waits, reserves and runs in one step; its lease also ends when the command exits.
 
 ## CLI quick reference
 
 ```sh
 spawnck check [--needs SPEC] [--profile NAME] [--lease 30s] --json
 spawnck wait [--needs SPEC] --timeout 2m --json
-spawnck run [--needs SPEC] --timeout 5m -- <command>
+spawnck run [--needs SPEC] [--lease 2m] --timeout 5m -- <command>
+spawnck release <id>
 spawnck top -n 5 --group --json
 ```
 

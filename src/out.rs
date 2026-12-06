@@ -1,5 +1,5 @@
 use crate::config::Profile;
-use crate::lease::{now_ms, Lease, Reserved};
+use crate::lease::{lease_id, now_ms, Lease, Reserved};
 use crate::policy::{Decision, Verdict};
 use crate::signals::Snapshot;
 use crate::units::Size;
@@ -75,11 +75,31 @@ pub fn decision_json(out: &mut Vec<u8>, d: &Decision, s: &Snapshot, timed_out: b
     out.push(b'}');
 }
 
+pub fn lease_json(out: &mut Vec<u8>, l: &Lease) {
+    out.pop();
+    let _ = write!(
+        out,
+        ",\"lease\":{{\"id\":\"{}\",\"ttl_s\":{}}}}}",
+        lease_id(l.id),
+        l.ttl_left().as_secs_f32().round()
+    );
+}
+
+pub fn lease_human(out: &mut Vec<u8>, l: &Lease) {
+    let _ = write!(
+        out,
+        " · lease {} for {:.0}s",
+        lease_id(l.id),
+        l.ttl_left().as_secs_f32()
+    );
+}
+
 pub fn status_json(out: &mut Vec<u8>, d: &Decision, s: &Snapshot, p: &Profile, held: &Reserved) {
     decision_json(out, d, s, false);
     out.pop();
     out.extend_from_slice(b",\"profile\":");
     json_str(out, &p.name);
+    let _ = write!(out, ",\"lease_max_s\":{}", p.lease_max.as_secs());
     out.extend_from_slice(b",\"signals\":[");
     for (i, r) in d.signals.iter().enumerate() {
         if i > 0 {
@@ -232,6 +252,7 @@ pub fn status(
             p.macos_pressure_warn, p.macos_pressure_crit
         );
     }
+    let _ = writeln!(out, "  lease_max       {}s", p.lease_max.as_secs());
     let _ = writeln!(
         out,
         "\nleases    {} active, holding mem {} gpu {} cpu {:.1}",
@@ -244,8 +265,8 @@ pub fn status(
     for l in leases {
         let _ = writeln!(
             out,
-            "  {:016x} pid {:<7} mem {:<6} gpu {:<6} cpu {:<4} {}s left",
-            l.id,
+            "  {} pid {:<7} mem {:<6} gpu {:<6} cpu {:<4} {}s left",
+            lease_id(l.id),
             l.pid,
             Size(l.mem).to_string(),
             Size(l.gpu).to_string(),

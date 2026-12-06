@@ -11,10 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `spawnck release <id>` and an MCP `release` tool free a lease before it runs out.
+- `check` reports the lease it took: id and seconds left, in text and JSON.
+- `run --lease` sets how long `run` holds its reservation (default 30s).
+- `lease_max` profile key caps every lease (default 10m); longer requests are shortened.
+- `status` and `status --json` show `lease_max`.
 - `status --json` now reports the profile, each signal with its rating, and active leases.
 
 ### Changed
 
+- MCP `lease_s` is no longer limited to 600; `lease_max` caps it instead.
 - On macOS, swap use is shown but no longer rated; the system memory pressure level decides.
 - Naming a resource twice in `--needs` (such as `mem=1G,mem=8G`) is now a usage error.
 

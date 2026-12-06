@@ -1,6 +1,6 @@
 use crate::cli::{wait_for_room, Checker, Fail, Waited};
-use crate::lease::TTL_ONLY;
-use crate::out::{decision_json, json_str, OUT_BUF};
+use crate::lease::{parse_lease_id, Book, TTL_ONLY};
+use crate::out::{decision_json, json_str, lease_json, OUT_BUF};
 use crate::policy::Verdict;
 use crate::units::{parse_needs, Needs};
 use serde_json::{Map, Value};
@@ -16,7 +16,7 @@ pub const LEGACY: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const VERSION_META: &str = "io.modelcontextprotocol/protocolVersion";
 const WAIT_DEFAULT_S: u64 = 60;
 const WAIT_MAX_S: u64 = 120;
-const LEASE_MAX_S: u64 = 600;
+const LEASE_ASK_MAX_S: u64 = 7 * 24 * 3600;
 const TOP_DEFAULT: usize = 5;
 const TOP_MAX: usize = 20;
 const WAITS_MAX: usize = 16;
@@ -24,9 +24,10 @@ const WAIT_STACK: usize = 256 * 1024;
 
 pub const TOOLS: &str = concat!(
     r#"{"tools":["#,
-    r#"{"name":"check","description":"Ask whether this machine has room for new work. Call before spawning sub-agents, parallel jobs, builds, containers or model loads. Pass needs when you know the cost. Returns v (go, wait or deny), why, headroom and fits (how many jobs of that size fit).","inputSchema":{"type":"object","properties":{"needs":{"type":"string","description":"e.g. mem=2G,cpu=2,gpu=1G"},"profile":{"type":"string"},"lease_s":{"type":"integer","minimum":1,"maximum":600,"description":"reserve needs for this many seconds if go"}},"additionalProperties":false}},"#,
-    r#"{"name":"wait","description":"Block until the machine has room (v go), without polling. On timeout returns timed_out true; call again or run fewer jobs.","inputSchema":{"type":"object","properties":{"needs":{"type":"string"},"profile":{"type":"string"},"timeout_s":{"type":"integer","minimum":1,"maximum":120}},"additionalProperties":false}},"#,
-    r#"{"name":"top","description":"List the process groups using the most memory or CPU.","inputSchema":{"type":"object","properties":{"n":{"type":"integer","minimum":1,"maximum":20},"by":{"type":"string","enum":["mem","cpu"]}},"additionalProperties":false}}"#,
+    r#"{"name":"check","description":"Ask if this machine has room before spawning sub-agents, jobs, builds or model loads. Returns v (go, wait or deny), why, headroom, fits (how many fit) and lease.","inputSchema":{"type":"object","properties":{"needs":{"type":"string","description":"e.g. mem=2G,cpu=2,gpu=1G"},"profile":{"type":"string"},"lease_s":{"type":"integer","description":"if go, reserve needs for the job's expected seconds"}},"additionalProperties":false}},"#,
+    r#"{"name":"wait","description":"Block until there is room (v go). On timeout returns timed_out true.","inputSchema":{"type":"object","properties":{"needs":{"type":"string"},"profile":{"type":"string"},"timeout_s":{"type":"integer","maximum":120}},"additionalProperties":false}},"#,
+    r#"{"name":"top","description":"List the process groups using the most memory or CPU.","inputSchema":{"type":"object","properties":{"n":{"type":"integer","maximum":20},"by":{"type":"string","enum":["mem","cpu"]}},"additionalProperties":false}},"#,
+    r#"{"name":"release","description":"Free a check lease when its job ends early.","inputSchema":{"type":"object","properties":{"lease":{"type":"string"}},"required":["lease"],"additionalProperties":false}}"#,
     r#"]}"#
 );
 
@@ -400,6 +401,7 @@ impl Server {
             "check" => &["needs", "profile", "lease_s"],
             "wait" => &["needs", "profile", "timeout_s"],
             "top" => &["n", "by"],
+            "release" => &["lease"],
             other => return Err((-32602, format!("unknown tool: {other}"))),
         };
         let empty = Map::new();
@@ -407,6 +409,7 @@ impl Server {
         let ran = arguments(params, allowed, &empty).and_then(|args| match name {
             "check" => self.tool_check(args).map(|_| None),
             "wait" => self.tool_wait(args),
+            "release" => self.tool_release(args).map(|_| None),
             _ => self.tool_top(args).map(|_| None),
         });
         let is_error = match ran {
@@ -436,13 +439,25 @@ impl Server {
 
     fn tool_check(&mut self, args: &Map<String, Value>) -> Result<(), String> {
         let needs = needs_arg(args)?;
-        let lease = optional_int(args, "lease_s", 1, LEASE_MAX_S)?
+        let lease = optional_int(args, "lease_s", 1, LEASE_ASK_MAX_S)?
             .map(|s| (TTL_ONLY, Duration::from_secs(s)));
-        let (d, snap) = self
+        let (d, snap, granted) = self
             .checker(args)?
             .decide(&needs, lease)
             .map_err(describe)?;
         decision_json(&mut self.text, &d, &snap, false);
+        if let Some(l) = &granted {
+            lease_json(&mut self.text, l);
+        }
+        Ok(())
+    }
+
+    fn tool_release(&mut self, args: &Map<String, Value>) -> Result<(), String> {
+        let id = parse_lease_id(optional_str(args, "lease")?.ok_or("lease is required")?)?;
+        let internal = |e: String| format!("internal error: {e}");
+        let mut book = Book::open(true).map_err(internal)?;
+        let released = book.release(id).map_err(internal)?;
+        let _ = write!(self.text, r#"{{"released":{released}}}"#);
         Ok(())
     }
 
@@ -450,7 +465,7 @@ impl Server {
         let needs = needs_arg(args)?;
         let secs = optional_int(args, "timeout_s", 1, WAIT_MAX_S)?.unwrap_or(WAIT_DEFAULT_S);
         let profile = optional_str(args, "profile")?.map(str::to_owned);
-        let (d, snap) = self.checker(args)?.decide(&needs, None).map_err(describe)?;
+        let (d, snap, _) = self.checker(args)?.decide(&needs, None).map_err(describe)?;
         if d.verdict == Verdict::Go || d.never_fits {
             decision_json(&mut self.text, &d, &snap, false);
             return Ok(None);

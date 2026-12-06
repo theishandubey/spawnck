@@ -1,5 +1,5 @@
 use crate::config::{self, Profile};
-use crate::lease::{Book, Lease, Reserved, TTL_ONLY};
+use crate::lease::{parse_lease_id, Book, Lease, Reserved, TTL_ONLY};
 use crate::out::{self, EXIT_DENY, EXIT_HOOK_BLOCK, EXIT_SOFTWARE, EXIT_USAGE, EXIT_WAIT, OUT_BUF};
 use crate::policy::{decide, Decision, Verdict};
 use crate::signals::{Snapshot, Source};
@@ -13,15 +13,17 @@ spawnck - check before you spawn
 
 usage:
   spawnck check [--needs SPEC] [--profile NAME] [--lease TTL] [--json] [--hook claude]
-  spawnck run   [--needs SPEC] [--profile NAME] [--timeout DUR] -- <cmd> [args]
+  spawnck run   [--needs SPEC] [--profile NAME] [--lease TTL] [--timeout DUR] -- <cmd> [args]
   spawnck wait  [--needs SPEC] [--profile NAME] [--timeout DUR] [--json]
   spawnck top   [-n 10] [--by mem|cpu] [--group] [--json]
   spawnck status [--profile NAME] [--json]
+  spawnck release <lease id>
   spawnck serve
   spawnck skill
   spawnck --version
 
 SPEC is mem=2G,gpu=1G,cpu=2. TTL and DUR take ms, s, m or h (30s, 5m).
+A lease lasts TTL (default 30s for run), capped by the profile's lease_max.
 exit codes: 0 go, 75 wait, 69 deny, 64 bad usage, 70 internal error (treat as go)
 ";
 
@@ -61,6 +63,7 @@ struct Opts {
     by_cpu: bool,
     group: bool,
     command: Vec<OsString>,
+    lease_id: Option<OsString>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -72,6 +75,7 @@ enum Cmd {
     Status,
     Serve,
     Skill,
+    Release,
 }
 
 impl Cmd {
@@ -80,11 +84,11 @@ impl Cmd {
         shared
             || match self {
                 Cmd::Check => matches!(flag, "needs" | "profile" | "lease" | "json" | "hook"),
-                Cmd::Run => matches!(flag, "needs" | "profile" | "timeout"),
+                Cmd::Run => matches!(flag, "needs" | "profile" | "lease" | "timeout"),
                 Cmd::Wait => matches!(flag, "needs" | "profile" | "timeout" | "json"),
                 Cmd::Top => matches!(flag, "n" | "by" | "group" | "json"),
                 Cmd::Status => matches!(flag, "profile" | "json"),
-                Cmd::Serve | Cmd::Skill => false,
+                Cmd::Serve | Cmd::Skill | Cmd::Release => false,
             }
     }
 }
@@ -122,6 +126,7 @@ fn dispatch() -> Result<i32, Fail> {
             Some("status") => Cmd::Status,
             Some("serve") => Cmd::Serve,
             Some("skill") => Cmd::Skill,
+            Some("release") => Cmd::Release,
             _ => return Err(usage(format!("unknown command {v:?}"))),
         },
         Some(arg) => return Err(arg.unexpected().into()),
@@ -144,6 +149,7 @@ fn dispatch() -> Result<i32, Fail> {
             out::flush(crate::SKILL.as_bytes());
             Ok(0)
         }
+        Cmd::Release => release(&o),
     }
 }
 
@@ -159,6 +165,10 @@ fn parse_opts(cmd: Cmd, p: &mut lexopt::Parser) -> Result<Opts, Fail> {
                 o.command.push(v.clone());
                 o.command.extend(p.raw_args()?);
                 break;
+            }
+            Value(v) if cmd == Cmd::Release && o.lease_id.is_none() => {
+                o.lease_id = Some(v.clone());
+                continue;
             }
             _ => return Err(arg.unexpected().into()),
         };
@@ -181,7 +191,13 @@ fn parse_opts(cmd: Cmd, p: &mut lexopt::Parser) -> Result<Opts, Fail> {
             },
             "needs" => o.needs = parse_needs(&string(p)?).map_err(usage)?,
             "profile" => o.profile = Some(string(p)?),
-            "lease" => o.lease = Some(duration(p)?),
+            "lease" => {
+                let ttl = duration(p)?;
+                if ttl < Duration::from_millis(1) {
+                    return Err(usage("--lease must be at least 1ms".into()));
+                }
+                o.lease = Some(ttl);
+            }
             "timeout" => o.timeout = Some(duration(p)?),
             "hook" => match string(p)?.as_str() {
                 "claude" => o.hook = true,
@@ -192,6 +208,9 @@ fn parse_opts(cmd: Cmd, p: &mut lexopt::Parser) -> Result<Opts, Fail> {
     }
     if cmd == Cmd::Run && o.command.is_empty() && !o.help {
         return Err(usage("run needs a command after --".into()));
+    }
+    if cmd == Cmd::Release && o.lease_id.is_none() && !o.help {
+        return Err(usage("release needs a lease id (from check)".into()));
     }
     Ok(o)
 }
@@ -232,7 +251,7 @@ impl Checker {
         &mut self,
         needs: &Needs,
         lease: Option<(u32, Duration)>,
-    ) -> Result<(Decision, Snapshot), Fail> {
+    ) -> Result<(Decision, Snapshot, Option<Lease>), Fail> {
         let needs = &needs.on_this_machine();
         let snap = self.snapshot(needs)?;
         let held_book = Book::open(lease.is_some());
@@ -245,12 +264,16 @@ impl Checker {
             Err(e) => return Err(internal(e)),
         };
         let d = decide(&snap, &self.profile, &held, Some(needs));
+        let mut granted = None;
         if let (Some((pid, ttl)), Some(mut book)) = (lease, book) {
             if d.verdict == Verdict::Go && !needs.is_empty() {
-                book.add(Lease::new(pid, needs, ttl)).map_err(internal)?;
+                let lease = Lease::new(pid, needs, ttl.min(self.profile.lease_max));
+                if book.add(lease).map_err(internal)? {
+                    granted = Some(lease);
+                }
             }
         }
-        Ok((d, snap))
+        Ok((d, snap, granted))
     }
 }
 
@@ -260,11 +283,24 @@ fn check(o: &Opts) -> Result<i32, Fail> {
     }
     let mut c = Checker::new(o.profile.as_deref())?;
     let lease = o.lease.map(|ttl| (TTL_ONLY, ttl));
-    let (d, snap) = c.decide(&o.needs, lease)?;
+    let (d, snap, granted) = c.decide(&o.needs, lease)?;
     if o.hook {
         return Ok(hook_reply(&d));
     }
-    print_decision(&d, &snap, o.json, false);
+    let mut buf = Vec::with_capacity(OUT_BUF);
+    if o.json {
+        out::decision_json(&mut buf, &d, &snap, false);
+        if let Some(l) = &granted {
+            out::lease_json(&mut buf, l);
+        }
+    } else {
+        out::decision_human(&mut buf, &d, &snap);
+        if let Some(l) = &granted {
+            out::lease_human(&mut buf, l);
+        }
+    }
+    buf.push(b'\n');
+    out::flush(&buf);
     Ok(out::exit_code(d.verdict))
 }
 
@@ -326,13 +362,12 @@ pub fn wait_for_room(
     c: &mut Checker,
     needs: &Needs,
     timeout: Option<Duration>,
-    lease_pid: Option<u32>,
+    lease: Option<(u32, Duration)>,
     mut keep_waiting: impl FnMut(&Decision) -> bool,
 ) -> Result<Waited, Fail> {
     let start = Instant::now();
     loop {
-        let lease = lease_pid.map(|pid| (pid, LEASE_TTL));
-        let (d, snap) = c.decide(needs, lease)?;
+        let (d, snap, _) = c.decide(needs, lease)?;
         if d.verdict == Verdict::Go {
             return Ok(Waited::Go(d, snap));
         }
@@ -374,7 +409,8 @@ fn run(o: Opts) -> Result<i32, Fail> {
         }
         true
     };
-    match wait_for_room(&mut c, &o.needs, o.timeout, Some(me), say)? {
+    let lease = (me, o.lease.unwrap_or(LEASE_TTL));
+    match wait_for_room(&mut c, &o.needs, o.timeout, Some(lease), say)? {
         Waited::Go(..) => {}
         Waited::Never(d, _) => {
             eprintln!("spawnck: deny · {}", d.why);
@@ -416,4 +452,22 @@ fn status(o: &Opts) -> Result<i32, Fail> {
     drop(book);
     out::flush(&buf);
     Ok(out::exit_code(d.verdict))
+}
+
+fn release(o: &Opts) -> Result<i32, Fail> {
+    let raw = o.lease_id.as_deref().unwrap_or_default();
+    let id = raw
+        .to_str()
+        .ok_or_else(|| format!("bad lease id {raw:?}"))
+        .and_then(parse_lease_id)
+        .map_err(usage)?;
+    let mut book = Book::open(true).map_err(internal)?;
+    let msg = if book.release(id).map_err(internal)? {
+        "released"
+    } else {
+        "not held (expired, already released, or its process ended)"
+    };
+    drop(book);
+    out::flush(format!("{} {msg}\n", crate::lease::lease_id(id)).as_bytes());
+    Ok(0)
 }
