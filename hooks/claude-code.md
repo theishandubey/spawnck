@@ -51,7 +51,7 @@ Exit 0 means a spawn would go ahead; exit 2 means it would be blocked, with the 
 | Verdict | Hook exit | Claude Code |
 | --- | --- | --- |
 | go | 0 | The spawn goes ahead. |
-| wait | 2 | The spawn is blocked. The model reads the reason on stderr, for example `spawnck: wait (mem available 2.8G). The machine is busy; spawn fewer sub-agents or retry in a minute.` |
+| wait | 2 | The spawn is blocked. The model reads the reason on stderr, for example `spawnck: wait (mem available 2.8G < warn 4G). The machine is busy; spawn fewer sub-agents or retry in a minute.` |
 | deny | 2 | The spawn is blocked, with advice to work without sub-agents for now. |
 | bad config or internal error | 64 or 70 | The spawn goes ahead and you see a hook error notice. spawnck fails open, so a broken install never stops your agent. |
 
