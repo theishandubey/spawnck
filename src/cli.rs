@@ -138,6 +138,7 @@ fn parse_opts(cmd: Cmd, p: &mut lexopt::Parser) -> Result<Opts, Fail> {
     let mut o = Opts::default();
     while let Some(arg) = p.next()? {
         let flag = match &arg {
+            Long("n") => return Err(arg.unexpected().into()),
             Long(name) => (*name).to_owned(),
             Short('h') => "help".into(),
             Short('n') => "n".into(),

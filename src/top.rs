@@ -37,7 +37,7 @@ pub fn classify(comm: &[u8]) -> Kind {
     const SHELLS: [&[u8]; 10] = [
         b"sh", b"bash", b"zsh", b"fish", b"dash", b"ksh", b"mksh", b"tcsh", b"csh", b"nu",
     ];
-    const BOUNDARIES: [&[u8]; 8] = [
+    const BOUNDARIES: [&[u8]; 22] = [
         b"systemd",
         b"launchd",
         b"init",
@@ -46,8 +46,29 @@ pub fn classify(comm: &[u8]) -> Kind {
         b"sshd-session",
         b"kthreadd",
         b"screen",
+        b"startx",
+        b"xinit",
+        b"alacritty",
+        b"kitty",
+        b"foot",
+        b"xterm",
+        b"urxvt",
+        b"st",
+        b"konsole",
+        b"tilix",
+        b"terminator",
+        b"ghostty",
+        b"Terminal",
+        b"iTerm2",
     ];
-    const BOUNDARY_PREFIXES: [&[u8]; 2] = [b"tmux", b"containerd-shim"];
+    const BOUNDARY_PREFIXES: [&[u8]; 6] = [
+        b"tmux",
+        b"containerd-shim",
+        b"gnome-terminal",
+        b"gnome-session",
+        b"xfce4-terminal",
+        b"wezterm",
+    ];
     if SHELLS.contains(&base) {
         Kind::Shell
     } else if BOUNDARIES.contains(&base) || BOUNDARY_PREFIXES.iter().any(|p| base.starts_with(p)) {
@@ -104,7 +125,7 @@ pub fn rank(
         let prev = before
             .binary_search_by_key(&p.pid, |&(pid, _)| pid)
             .map(|i| before[i].1)
-            .unwrap_or(p.cpu_ns);
+            .unwrap_or(0);
         (p.cpu_ns.saturating_sub(prev) as f64 / elapsed_ns * 100.0) as f32
     };
     let mut keyed: Vec<(u32, Row)> = Vec::with_capacity(table.len());
