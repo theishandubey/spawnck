@@ -75,6 +75,37 @@ fn ssh_session_on_linux() {
 }
 
 #[test]
+fn console_desktop_session_does_not_collapse_into_one_row() {
+    let mut t = vec![
+        p(1, 0, "systemd", 10, 0),
+        p(600, 1, "login", 5, 0),
+        p(610, 600, "bash", 4, 0),
+        p(620, 610, "startx", 4, 0),
+        p(630, 620, "xinit", 4, 0),
+        p(640, 630, "sh", 4, 0),
+        p(650, 640, "i3", 40, 0),
+        p(660, 650, "alacritty", 80, 0),
+        p(670, 660, "bash", 4, 0),
+        p(680, 670, "claude", 500, 0),
+        p(690, 680, "node", 700, 0),
+        p(700, 650, "firefox", 900, 0),
+    ];
+    t.sort_by_key(|p| p.pid);
+    let root = |pid: u32| root_of(&t, t.iter().find(|p| p.pid == pid).unwrap());
+    assert_eq!(root(690), 680);
+    assert_eq!(root(700), 650);
+    assert_ne!(root(680), root(700));
+}
+
+#[test]
+fn a_process_started_mid_sample_counts_all_its_cpu() {
+    let mut t = vec![p(10, 1, "cargo", 100, 0)];
+    t[0].cpu_ns = 150_000_000;
+    let rows = rank(&mut t, &[], Duration::from_millis(200), false, true, 1);
+    assert!((rows[0].cpu_pct - 75.0).abs() < 0.01, "{}", rows[0].cpu_pct);
+}
+
+#[test]
 fn grouped_ranking_by_memory_and_cpu() {
     let mut t = mac_terminal();
     let before: Vec<(u32, u64)> = t.iter().map(|p| (p.pid, 0)).collect();
@@ -100,4 +131,20 @@ fn proc_stat_with_spaces_and_parens_in_comm() {
     assert_eq!(p.ppid, 1);
     assert_eq!(p.rss, 512 * 4096);
     assert_eq!(p.cpu_ns, 300 * 10_000_000);
+}
+
+#[test]
+fn only_the_short_n_flag_sets_the_row_count() {
+    let top = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_spawnck"))
+            .arg("top")
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .code()
+    };
+    assert_eq!(top(&["--n", "3"]), Some(64));
+    assert_eq!(top(&["--n=3"]), Some(64));
+    assert_eq!(top(&["-n", "3", "--json"]), Some(0));
 }
