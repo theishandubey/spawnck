@@ -80,3 +80,37 @@ fn top_group_over_the_full_process_list() {
     assert_eq!(f.code, 0, "{}", String::from_utf8_lossy(&f.stderr));
     assert_under_cap("top --group", &f);
 }
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "measure the release build")]
+fn serve_ten_thousand_calls_and_an_oversized_line() {
+    let sb = Sandbox::new("mem-serve");
+    let roomy = sb.fake(ROOMY_8G);
+    let mut input = Vec::with_capacity(2 << 20);
+    input.extend_from_slice(br#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#);
+    input.push(b'\n');
+    for i in 1..=10_000u32 {
+        let call = match i % 10 {
+            0 if i % 1000 == 0 => r#"{"name":"top","arguments":{"n":20}}"#,
+            0..=5 => r#"{"name":"check","arguments":{"needs":"mem=1G,cpu=1"}}"#,
+            6 => r#"{"name":"check","arguments":{"needs":"mem=1K","lease_s":600}}"#,
+            7 => r#"{"name":"wait","arguments":{"needs":"mem=1G","timeout_s":1}}"#,
+            8 => r#"{"name":"check","arguments":{"needs":"bogus"}}"#,
+            _ => r#"{"name":"nope","arguments":{}}"#,
+        };
+        input.extend_from_slice(
+            format!(r#"{{"jsonrpc":"2.0","id":{i},"method":"tools/call","params":{call}}}"#)
+                .as_bytes(),
+        );
+        input.push(b'\n');
+        if i == 5_000 {
+            input.extend(std::iter::repeat_n(b'x', 64 * 1024 + 10));
+            input.push(b'\n');
+        }
+    }
+    let f = run_measured(sb.faked(&["serve"], &roomy), Some(input));
+    assert_eq!(f.code, 0, "{}", String::from_utf8_lossy(&f.stderr));
+    let responses = f.stdout.iter().filter(|&&b| b == b'\n').count();
+    assert_eq!(responses, 10_002);
+    assert_under_cap("serve", &f);
+}

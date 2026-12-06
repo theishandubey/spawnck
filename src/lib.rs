@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod config;
 pub mod lease;
+pub mod mcp;
 pub mod out;
 pub mod peak;
 pub mod policy;
