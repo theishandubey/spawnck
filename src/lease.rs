@@ -29,6 +29,14 @@ pub struct Reserved {
 }
 
 impl Lease {
+    fn worth(&self) -> (u64, u32, u64) {
+        (
+            self.mem.saturating_add(self.gpu),
+            self.cpu_milli,
+            self.expires_ms,
+        )
+    }
+
     pub fn new(pid: u32, needs: &Needs, ttl: Duration) -> Lease {
         let now = now_ms();
         Lease {
@@ -158,10 +166,13 @@ impl Book {
 
     pub fn add(&mut self, lease: Lease) -> Result<(), String> {
         if self.len == MAX_LEASES {
-            let soonest = (0..self.len)
-                .min_by_key(|&i| self.leases[i].expires_ms)
+            let least = (0..self.len)
+                .min_by_key(|&i| self.leases[i].worth())
                 .unwrap_or(0);
-            self.leases[soonest] = lease;
+            if lease.worth() <= self.leases[least].worth() {
+                return Ok(());
+            }
+            self.leases[least] = lease;
         } else {
             self.leases[self.len] = lease;
             self.len += 1;
