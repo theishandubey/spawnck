@@ -128,7 +128,17 @@ fn a_lease_ends_when_its_process_dies() {
         .faked(&["run", "--needs", "mem=7G", "--", "sleep", "1"], &roomy)
         .spawn()
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    let leased = || {
+        let out = sb.faked(&["status"], &roomy).output().unwrap().stdout;
+        String::from_utf8(out)
+            .unwrap()
+            .contains("leases    1 active")
+    };
+    let started = std::time::Instant::now();
+    while !leased() {
+        assert!(started.elapsed().as_secs() < 5, "run never took its lease");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     let busy = sb
         .faked(&["check", "--needs", "mem=7G"], &roomy)
         .stdout(Stdio::null())
@@ -147,4 +157,28 @@ fn a_lease_ends_when_its_process_dies() {
         Some(0),
         "the lease should end with the process"
     );
+}
+
+#[test]
+fn a_full_book_keeps_large_reservations_over_tiny_ones() {
+    let sb = Sandbox::new("full-book");
+    let roomy = sb.fake(ROOMY_8G);
+    let take = |mem: &str, ttl: &str| {
+        sb.faked(&["check", "--needs", mem, "--lease", ttl], &roomy)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .code()
+    };
+    for _ in 0..260 {
+        assert_eq!(take("mem=1K", "10m"), Some(0));
+    }
+    for _ in 0..6 {
+        assert_eq!(take("mem=1G", "30s"), Some(0));
+    }
+    let status = sb.faked(&["status"], &roomy).output().unwrap();
+    let text = String::from_utf8(status.stdout).unwrap();
+    let leases = text.lines().find(|l| l.starts_with("leases")).unwrap();
+    assert!(leases.contains("256 active, holding mem 6G"), "{leases}");
+    assert_eq!(take("mem=1G", "30s"), Some(75), "only 1G of room is left");
 }
