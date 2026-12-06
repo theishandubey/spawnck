@@ -306,6 +306,7 @@ The release tests fail if the binary reaches 1 MB.
 - [Output and leases](docs/output.md): exit codes, JSON fields and how leases behave.
 - [MCP server](docs/mcp.md): tools, arguments, limits and protocol support.
 - [How it works](docs/how-it-works.md): the Linux and macOS APIs spawnck reads and how it decides.
+- [Changelog](CHANGELOG.md): what changed in each release.
 
 ## How to get help
 
