@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `run --lease` sets how long `run` holds its reservation (default 30s).
 - `lease_max` profile key caps every lease (default 10m); longer requests are shortened.
 - `status` and `status --json` show `lease_max`.
+- Reference docs in `docs/`: configuration, output and leases, MCP server, and how it works.
 - `status --json` now reports the profile, each signal with its rating, and active leases.
 
 ### Changed

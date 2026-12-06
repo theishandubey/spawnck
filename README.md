@@ -240,6 +240,7 @@ gpu = true                # probe NVIDIA GPU memory
 ```
 
 Run `spawnck status` to see the thresholds in effect.
+[docs/configuration.md](docs/configuration.md) lists every key.
 
 ## How it decides
 
@@ -262,6 +263,13 @@ If a signal isn't available on your system, spawnck skips it and decides from th
 | GPU memory | NVIDIA, opt-in | Shared with system memory |
 
 Prebuilt binaries: Linux x86_64 and aarch64, macOS Apple Silicon and Intel.
+
+## Documentation
+
+- [Configuration](docs/configuration.md): every profile key, its default and value formats.
+- [Output and leases](docs/output.md): exit codes, JSON fields and how leases behave.
+- [MCP server](docs/mcp.md): tools, arguments, limits and protocol support.
+- [How it works](docs/how-it-works.md): the Linux and macOS APIs spawnck reads and how it decides.
 
 ## Contributing
 
