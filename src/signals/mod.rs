@@ -20,6 +20,7 @@ pub struct Snapshot {
     pub psi_io_some: Option<f32>,
     pub load1: Option<f32>,
     pub cores: Option<f32>,
+    pub cpus_online: Option<f32>,
     pub macos_pressure: Option<u32>,
     pub gpu_total: Option<u64>,
     pub gpu_used: Option<u64>,
@@ -72,6 +73,11 @@ impl Source {
             }
         }
     }
+}
+
+pub fn cpus_online() -> Option<f32> {
+    let n = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) };
+    (n > 0).then_some(n as f32)
 }
 
 pub fn usable_cores() -> Option<f32> {

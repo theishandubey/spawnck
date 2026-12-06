@@ -9,6 +9,18 @@ pub struct Needs {
 }
 
 impl Needs {
+    pub fn on_this_machine(&self) -> Needs {
+        if cfg!(target_os = "macos") {
+            Needs {
+                mem: self.mem.saturating_add(self.gpu),
+                gpu: 0,
+                cpu: self.cpu,
+            }
+        } else {
+            *self
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.mem == 0 && self.gpu == 0 && self.cpu == 0.0
     }
@@ -70,10 +82,7 @@ pub fn parse_duration(s: &str) -> Result<Duration, String> {
         "h" => n * 3600.0,
         _ => return Err(format!("bad duration {s:?} (use ms, s, m or h)")),
     };
-    if !secs.is_finite() || secs < 0.0 {
-        return Err(format!("bad duration {s:?}"));
-    }
-    Ok(Duration::from_secs_f64(secs))
+    Duration::try_from_secs_f64(secs).map_err(|_| format!("bad duration {s:?}"))
 }
 
 fn split_unit(s: &str) -> (&str, &str) {

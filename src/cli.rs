@@ -1,5 +1,5 @@
 use crate::config::{self, Profile};
-use crate::lease::{Book, Lease, Reserved};
+use crate::lease::{Book, Lease, Reserved, TTL_ONLY};
 use crate::out::{self, EXIT_DENY, EXIT_HOOK_BLOCK, EXIT_SOFTWARE, EXIT_USAGE, EXIT_WAIT, OUT_BUF};
 use crate::policy::{decide, Decision, Verdict};
 use crate::signals::{Snapshot, Source};
@@ -192,6 +192,7 @@ impl Checker {
         needs: &Needs,
         lease: Option<(u32, Duration)>,
     ) -> Result<(Decision, Snapshot), Fail> {
+        let needs = &needs.on_this_machine();
         let snap = self.snapshot(needs)?;
         let held_book = Book::open(lease.is_some());
         let (held, book) = match held_book {
@@ -212,13 +213,9 @@ impl Checker {
     }
 }
 
-fn parent_pid() -> u32 {
-    unsafe { libc::getppid() as u32 }
-}
-
 fn check(o: &Opts) -> Result<i32, Fail> {
     let mut c = Checker::new(o.profile.as_deref())?;
-    let lease = o.lease.map(|ttl| (parent_pid(), ttl));
+    let lease = o.lease.map(|ttl| (TTL_ONLY, ttl));
     let (d, snap) = c.decide(&o.needs, lease)?;
     if o.hook {
         return Ok(hook_reply(&d));
@@ -332,15 +329,18 @@ fn run(o: Opts) -> Result<i32, Fail> {
 fn status(o: &Opts) -> Result<i32, Fail> {
     let mut c = Checker::new(o.profile.as_deref())?;
     let snap = c.snapshot(&Needs::default())?;
-    let book = Book::open(false).map_err(internal)?;
-    let held = book.reserved();
+    let book = Book::open(false)
+        .map_err(|e| eprintln!("spawnck: ignoring leases: {e}"))
+        .ok();
+    let held = book.as_ref().map(Book::reserved).unwrap_or_default();
+    let leases = book.as_ref().map_or(&[][..], Book::leases);
     let d = decide(&snap, &c.profile, &held, None);
     let mut buf = Vec::with_capacity(OUT_BUF);
     if o.json {
         out::decision_json(&mut buf, &d, &snap, false);
         buf.push(b'\n');
     } else {
-        out::status(&mut buf, &d, &snap, &c.profile, &held, book.leases());
+        out::status(&mut buf, &d, &snap, &c.profile, &held, leases);
     }
     drop(book);
     out::flush(&buf);

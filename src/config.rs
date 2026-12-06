@@ -245,5 +245,19 @@ fn validate(p: &Profile) -> Result<(), String> {
             return Err(format!("{name}_warn must be between 0 and {name}_crit"));
         }
     }
+    if p.macos_pressure_warn > p.macos_pressure_crit {
+        return Err("macos_pressure_warn must not exceed macos_pressure_crit".into());
+    }
+    let same_kind_ordered = |low: Amount, high: Amount| match (low, high) {
+        (Amount::Percent(l), Amount::Percent(h)) => l <= h,
+        (Amount::Bytes(l), Amount::Bytes(h)) => l <= h,
+        _ => true,
+    };
+    if !same_kind_ordered(p.mem_avail_crit, p.mem_avail_warn) {
+        return Err("mem_avail_crit must not exceed mem_avail_warn".into());
+    }
+    if !same_kind_ordered(p.swap_used_warn, p.swap_used_crit) {
+        return Err("swap_used_warn must not exceed swap_used_crit".into());
+    }
     Ok(())
 }

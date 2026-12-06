@@ -219,6 +219,44 @@ fn pressure_signals_rate_against_the_profile() {
 }
 
 #[test]
+fn host_load_is_rated_against_online_cpus_not_the_quota() {
+    let snap = Snapshot {
+        load1: Some(40.0),
+        cores: Some(2.0),
+        cpus_online: Some(64.0),
+        ..machine(16, 12.0)
+    };
+    let d = decide(
+        &snap,
+        &Profile::default(),
+        &Reserved::default(),
+        Some(&needs("cpu=1")),
+    );
+    assert_eq!((d.verdict, d.fits), (Verdict::Go, Some(2)), "{d:?}");
+    let busy = Snapshot {
+        load1: Some(63.5),
+        ..snap
+    };
+    let d = decide(
+        &busy,
+        &Profile::default(),
+        &Reserved::default(),
+        Some(&needs("cpu=1")),
+    );
+    assert_eq!((d.verdict, d.fits), (Verdict::Wait, Some(0)), "{d:?}");
+}
+
+#[test]
+fn gpu_needs_count_against_memory_on_macos() {
+    let n = needs("mem=1G,gpu=3G").on_this_machine();
+    if cfg!(target_os = "macos") {
+        assert_eq!((n.mem, n.gpu), (4 * G, 0));
+    } else {
+        assert_eq!((n.mem, n.gpu), (G, 3 * G));
+    }
+}
+
+#[test]
 fn deny_reason_names_the_signal() {
     let snap = Snapshot {
         psi_mem_some: Some(40.0),
@@ -307,6 +345,21 @@ fn bad_config_is_an_error() {
     )
     .is_err());
     assert!(resolve_from(Some("[profile.default]\npsi_cpu_warn = 90"), "default").is_err());
+    assert!(resolve_from(
+        Some("[profile.default]\nmem_avail_crit = \"30%\""),
+        "default"
+    )
+    .is_err());
+    assert!(resolve_from(
+        Some("[profile.default]\nswap_used_warn = \"90%\""),
+        "default"
+    )
+    .is_err());
+    assert!(resolve_from(
+        Some("[profile.default]\nmacos_pressure_warn = 8"),
+        "default"
+    )
+    .is_err());
 }
 
 #[test]
@@ -329,6 +382,7 @@ fn units() {
     assert_eq!(parse_duration("5m").unwrap(), Duration::from_secs(300));
     assert_eq!(parse_duration("250ms").unwrap(), Duration::from_millis(250));
     assert!(parse_duration("5d").is_err());
+    assert!(parse_duration("99999999999999999999h").is_err());
     assert_eq!(Size(G + G / 10).to_string(), "1.1G");
     assert_eq!(Size(2 * G).to_string(), "2G");
     assert_eq!(Size(1023).to_string(), "1023B");

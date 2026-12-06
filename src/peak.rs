@@ -8,7 +8,7 @@ pub fn report() {
     let mut buf = [0u8; crate::signals::linux::BUF];
     let status =
         crate::signals::linux::read_into(std::path::Path::new("/proc/self/status"), &mut buf);
-    if let Some(kb) = status.and_then(|s| crate::signals::linux::meminfo_kb(s, b"VmHWM:")) {
+    if let Some(kb) = status.and_then(|s| crate::signals::linux::field_value(s, b"VmHWM:")) {
         let _ = std::fs::write(path, (kb * 1024).to_string());
     }
 }

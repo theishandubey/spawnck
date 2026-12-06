@@ -1,5 +1,5 @@
 use spawnck::signals::gpu::parse_csv;
-use spawnck::signals::linux::{cgroup_v2_path, meminfo_kb, psi_avg10, Linux};
+use spawnck::signals::linux::{cgroup_v2_path, field_value, psi_avg10, Linux};
 use spawnck::signals::Signals;
 
 fn fixture(name: &str) -> Linux {
@@ -32,9 +32,11 @@ fn host_with_psi_and_unlimited_cgroups() {
 fn container_memory_max_caps_total_and_available() {
     let s = fixture("container_limit").read();
     let max = 536_870_912;
+    let current = 326_414_336;
+    let inactive_file = 314_593_280;
     assert_eq!(s.mem_limit, Some(max));
     assert_eq!(s.mem_total, Some(max));
-    assert_eq!(s.mem_avail, Some(max - 2_781_184));
+    assert_eq!(s.mem_avail, Some(max - (current - inactive_file)));
     assert_eq!(s.psi_mem_some, Some(0.0));
 }
 
@@ -74,8 +76,8 @@ fn psi_parses_nonzero_averages() {
 #[test]
 fn meminfo_and_cgroup_lines() {
     let m = b"MemTotal:       1000 kB\nMemAvailable:    250 kB\n";
-    assert_eq!(meminfo_kb(m, b"MemAvailable:"), Some(250));
-    assert_eq!(meminfo_kb(m, b"SwapTotal:"), None);
+    assert_eq!(field_value(m, b"MemAvailable:"), Some(250));
+    assert_eq!(field_value(m, b"SwapTotal:"), None);
     assert_eq!(cgroup_v2_path(b"0::/a/b\n"), Some(&b"/a/b"[..]));
     assert_eq!(cgroup_v2_path(b"11:memory:/a\n"), None);
 }
@@ -88,4 +90,8 @@ fn nvidia_smi_output_picks_the_roomiest_gpu() {
     );
     assert_eq!(parse_csv(b""), None);
     assert_eq!(parse_csv(b"Failed to initialize NVML\n"), None);
+    assert_eq!(
+        parse_csv(b"[N/A], [N/A]\n1024, 24576\n"),
+        Some((1024 << 20, 24576 << 20))
+    );
 }

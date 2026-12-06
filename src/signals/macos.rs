@@ -1,4 +1,4 @@
-use super::{usable_cores, Signals, Snapshot};
+use super::{cpus_online, usable_cores, Signals, Snapshot};
 use mach2::kern_return::{kern_return_t, KERN_SUCCESS};
 use mach2::mach_init::mach_host_self;
 use mach2::mach_types::host_t;
@@ -38,6 +38,7 @@ impl Signals for Macos {
         let mut s = Snapshot {
             mem_total: self.mem_total,
             cores: usable_cores(),
+            cpus_online: cpus_online(),
             ..Snapshot::default()
         };
         if let (Some(total), Some(vm)) = (self.mem_total, vm_stats()) {
