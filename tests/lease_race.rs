@@ -1,0 +1,86 @@
+mod common;
+
+use common::*;
+use std::process::Stdio;
+
+#[test]
+fn twenty_simultaneous_leases_never_overbook() {
+    let sb = Sandbox::new("race");
+    let roomy = sb.fake(ROOMY_8G);
+    let children: Vec<_> = (0..20)
+        .map(|_| {
+            sb.faked(
+                &["check", "--needs", "mem=1G", "--lease", "30s", "--json"],
+                &roomy,
+            )
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+        })
+        .collect();
+    let codes: Vec<i32> = children
+        .into_iter()
+        .map(|mut c| c.wait().unwrap().code().unwrap())
+        .collect();
+    let go = codes.iter().filter(|&&c| c == 0).count();
+    let wait = codes.iter().filter(|&&c| c == 75).count();
+    assert_eq!(
+        go, 7,
+        "8G total minus the 1G reserve fits seven 1G jobs: {codes:?}"
+    );
+    assert_eq!(go + wait, 20, "{codes:?}");
+
+    let status = sb.faked(&["status"], &roomy).output().unwrap();
+    let text = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        text.contains("leases    7 active, holding mem 7G"),
+        "{text}"
+    );
+}
+
+#[test]
+fn leases_expire_at_their_ttl() {
+    let sb = Sandbox::new("ttl");
+    let roomy = sb.fake(ROOMY_8G);
+    let take = |ttl: &str| {
+        sb.faked(&["check", "--needs", "mem=7G", "--lease", ttl], &roomy)
+            .stdout(Stdio::null())
+            .status()
+            .unwrap()
+            .code()
+    };
+    assert_eq!(take("300ms"), Some(0));
+    assert_eq!(take("300ms"), Some(75));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert_eq!(take("300ms"), Some(0));
+}
+
+#[test]
+fn a_lease_ends_when_its_process_dies() {
+    let sb = Sandbox::new("pid");
+    let roomy = sb.fake(ROOMY_8G);
+    let held = sb
+        .faked(&["run", "--needs", "mem=7G", "--", "sleep", "1"], &roomy)
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let busy = sb
+        .faked(&["check", "--needs", "mem=7G"], &roomy)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(busy.code(), Some(75), "run's lease should hold the memory");
+    let mut held = held;
+    assert!(held.wait().unwrap().success());
+    let free = sb
+        .faked(&["check", "--needs", "mem=7G"], &roomy)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(
+        free.code(),
+        Some(0),
+        "the lease should end with the process"
+    );
+}

@@ -1,0 +1,348 @@
+use crate::config::{self, Profile};
+use crate::lease::{Book, Lease, Reserved};
+use crate::out::{self, EXIT_DENY, EXIT_HOOK_BLOCK, EXIT_SOFTWARE, EXIT_USAGE, EXIT_WAIT, OUT_BUF};
+use crate::policy::{decide, Decision, Verdict};
+use crate::signals::{Snapshot, Source};
+use crate::units::{parse_duration, parse_needs, Needs};
+use lexopt::prelude::*;
+use std::ffi::OsString;
+use std::time::{Duration, Instant};
+
+pub const USAGE: &str = "\
+spawnck - check before you spawn
+
+usage:
+  spawnck check [--needs SPEC] [--profile NAME] [--lease TTL] [--json] [--hook claude]
+  spawnck run   [--needs SPEC] [--profile NAME] [--timeout DUR] -- <cmd> [args]
+  spawnck wait  [--needs SPEC] [--profile NAME] [--timeout DUR] [--json]
+  spawnck status [--profile NAME] [--json]
+  spawnck --version
+
+SPEC is mem=2G,gpu=1G,cpu=2. TTL and DUR take ms, s, m or h (30s, 5m).
+exit codes: 0 go, 75 wait, 69 deny, 64 bad usage, 70 internal error (treat as go)
+";
+
+pub const LEASE_TTL: Duration = Duration::from_secs(30);
+const POLL: Duration = Duration::from_millis(500);
+
+pub enum Fail {
+    Usage(String),
+    Internal(String),
+}
+
+impl From<lexopt::Error> for Fail {
+    fn from(e: lexopt::Error) -> Fail {
+        Fail::Usage(e.to_string())
+    }
+}
+
+fn usage(e: String) -> Fail {
+    Fail::Usage(e)
+}
+
+fn internal(e: String) -> Fail {
+    Fail::Internal(e)
+}
+
+#[derive(Default)]
+struct Opts {
+    needs: Needs,
+    profile: Option<String>,
+    lease: Option<Duration>,
+    timeout: Option<Duration>,
+    json: bool,
+    hook: bool,
+    help: bool,
+    command: Vec<OsString>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Cmd {
+    Check,
+    Run,
+    Wait,
+    Status,
+}
+
+impl Cmd {
+    fn accepts(self, flag: &str) -> bool {
+        let shared = matches!(flag, "help");
+        shared
+            || match self {
+                Cmd::Check => matches!(flag, "needs" | "profile" | "lease" | "json" | "hook"),
+                Cmd::Run => matches!(flag, "needs" | "profile" | "timeout"),
+                Cmd::Wait => matches!(flag, "needs" | "profile" | "timeout" | "json"),
+                Cmd::Status => matches!(flag, "profile" | "json"),
+            }
+    }
+}
+
+pub fn main() -> i32 {
+    match dispatch() {
+        Ok(code) => code,
+        Err(Fail::Usage(msg)) => {
+            eprintln!("spawnck: {msg}\n\n{USAGE}");
+            EXIT_USAGE
+        }
+        Err(Fail::Internal(msg)) => {
+            eprintln!("spawnck: internal error, treat as go: {msg}");
+            EXIT_SOFTWARE
+        }
+    }
+}
+
+fn dispatch() -> Result<i32, Fail> {
+    let mut p = lexopt::Parser::from_env();
+    let cmd = match p.next()? {
+        Some(Long("version")) | Some(Short('V')) => {
+            println!("spawnck {}", env!("CARGO_PKG_VERSION"));
+            return Ok(0);
+        }
+        Some(Long("help")) | Some(Short('h')) | None => {
+            print!("{USAGE}");
+            return Ok(0);
+        }
+        Some(Value(v)) => match v.to_str() {
+            Some("check") => Cmd::Check,
+            Some("run") => Cmd::Run,
+            Some("wait") => Cmd::Wait,
+            Some("status") => Cmd::Status,
+            _ => return Err(usage(format!("unknown command {v:?}"))),
+        },
+        Some(arg) => return Err(arg.unexpected().into()),
+    };
+    let o = parse_opts(cmd, &mut p)?;
+    if o.help {
+        print!("{USAGE}");
+        return Ok(0);
+    }
+    match cmd {
+        Cmd::Check => check(&o),
+        Cmd::Run => run(o),
+        Cmd::Wait => wait(&o),
+        Cmd::Status => status(&o),
+    }
+}
+
+fn parse_opts(cmd: Cmd, p: &mut lexopt::Parser) -> Result<Opts, Fail> {
+    let mut o = Opts::default();
+    while let Some(arg) = p.next()? {
+        let flag = match &arg {
+            Long(name) => (*name).to_owned(),
+            Short('h') => "help".into(),
+            Value(v) if cmd == Cmd::Run => {
+                o.command.push(v.clone());
+                o.command.extend(p.raw_args()?);
+                break;
+            }
+            _ => return Err(arg.unexpected().into()),
+        };
+        if !cmd.accepts(&flag) {
+            return Err(arg.unexpected().into());
+        }
+        match flag.as_str() {
+            "help" => o.help = true,
+            "json" => o.json = true,
+            "needs" => o.needs = parse_needs(&string(p)?).map_err(usage)?,
+            "profile" => o.profile = Some(string(p)?),
+            "lease" => o.lease = Some(duration(p)?),
+            "timeout" => o.timeout = Some(duration(p)?),
+            "hook" => match string(p)?.as_str() {
+                "claude" => o.hook = true,
+                other => return Err(usage(format!("unknown hook {other:?} (supported: claude)"))),
+            },
+            _ => return Err(arg.unexpected().into()),
+        }
+    }
+    if cmd == Cmd::Run && o.command.is_empty() && !o.help {
+        return Err(usage("run needs a command after --".into()));
+    }
+    Ok(o)
+}
+
+fn string(p: &mut lexopt::Parser) -> Result<String, Fail> {
+    Ok(p.value()?.string()?)
+}
+
+fn duration(p: &mut lexopt::Parser) -> Result<Duration, Fail> {
+    parse_duration(&string(p)?).map_err(usage)
+}
+
+pub struct Checker {
+    pub profile: Profile,
+    source: Source,
+}
+
+impl Checker {
+    pub fn new(profile_name: Option<&str>) -> Result<Checker, Fail> {
+        Ok(Checker {
+            profile: config::load(profile_name).map_err(usage)?,
+            source: Source::from_env(),
+        })
+    }
+
+    pub fn snapshot(&mut self, needs: &Needs) -> Result<Snapshot, Fail> {
+        self.source
+            .read(self.profile.gpu || needs.gpu > 0)
+            .map_err(internal)
+    }
+
+    pub fn decide(
+        &mut self,
+        needs: &Needs,
+        lease: Option<(u32, Duration)>,
+    ) -> Result<(Decision, Snapshot), Fail> {
+        let snap = self.snapshot(needs)?;
+        let held_book = Book::open(lease.is_some());
+        let (held, book) = match held_book {
+            Ok(book) => (book.reserved(), Some(book)),
+            Err(e) if lease.is_none() => {
+                eprintln!("spawnck: ignoring leases: {e}");
+                (Reserved::default(), None)
+            }
+            Err(e) => return Err(internal(e)),
+        };
+        let d = decide(&snap, &self.profile, &held, Some(needs));
+        if let (Some((pid, ttl)), Some(mut book)) = (lease, book) {
+            if d.verdict == Verdict::Go && !needs.is_empty() {
+                book.add(Lease::new(pid, needs, ttl)).map_err(internal)?;
+            }
+        }
+        Ok((d, snap))
+    }
+}
+
+fn parent_pid() -> u32 {
+    unsafe { libc::getppid() as u32 }
+}
+
+fn check(o: &Opts) -> Result<i32, Fail> {
+    let mut c = Checker::new(o.profile.as_deref())?;
+    let lease = o.lease.map(|ttl| (parent_pid(), ttl));
+    let (d, snap) = c.decide(&o.needs, lease)?;
+    if o.hook {
+        return Ok(hook_reply(&d));
+    }
+    print_decision(&d, &snap, o.json, false);
+    Ok(out::exit_code(d.verdict))
+}
+
+fn hook_reply(d: &Decision) -> i32 {
+    if d.verdict == Verdict::Go {
+        return 0;
+    }
+    let advice = if d.never_fits {
+        "This job is larger than the machine can provide; use a smaller job or fewer sub-agents."
+    } else if d.verdict == Verdict::Deny {
+        "The machine is under critical pressure; do not spawn now. Wait, or work without sub-agents."
+    } else {
+        "The machine is busy; spawn fewer sub-agents or retry in a minute."
+    };
+    eprintln!("spawnck: {} ({}). {advice}", d.verdict.as_str(), d.why);
+    EXIT_HOOK_BLOCK
+}
+
+fn print_decision(d: &Decision, snap: &Snapshot, json: bool, timed_out: bool) {
+    let mut buf = Vec::with_capacity(OUT_BUF);
+    if json {
+        out::decision_json(&mut buf, d, snap, timed_out);
+    } else {
+        out::decision_human(&mut buf, d, snap);
+    }
+    buf.push(b'\n');
+    out::flush(&buf);
+}
+
+pub enum Waited {
+    Go(Decision, Snapshot),
+    Never(Decision, Snapshot),
+    TimedOut(Decision, Snapshot),
+}
+
+pub fn wait_for_room(
+    c: &mut Checker,
+    needs: &Needs,
+    timeout: Option<Duration>,
+    lease_pid: Option<u32>,
+    mut on_first_wait: impl FnMut(&Decision),
+) -> Result<Waited, Fail> {
+    let start = Instant::now();
+    let mut first = true;
+    loop {
+        let lease = lease_pid.map(|pid| (pid, LEASE_TTL));
+        let (d, snap) = c.decide(needs, lease)?;
+        if d.verdict == Verdict::Go {
+            return Ok(Waited::Go(d, snap));
+        }
+        if d.never_fits {
+            return Ok(Waited::Never(d, snap));
+        }
+        let left = timeout.map(|t| t.saturating_sub(start.elapsed()));
+        if left == Some(Duration::ZERO) {
+            return Ok(Waited::TimedOut(d, snap));
+        }
+        if first {
+            on_first_wait(&d);
+            first = false;
+        }
+        std::thread::sleep(left.map_or(POLL, |l| l.min(POLL)));
+    }
+}
+
+fn wait(o: &Opts) -> Result<i32, Fail> {
+    let mut c = Checker::new(o.profile.as_deref())?;
+    let (code, d, snap, timed_out) = match wait_for_room(&mut c, &o.needs, o.timeout, None, |_| {})?
+    {
+        Waited::Go(d, s) => (0, d, s, false),
+        Waited::Never(d, s) => (EXIT_DENY, d, s, false),
+        Waited::TimedOut(d, s) => (EXIT_WAIT, d, s, true),
+    };
+    print_decision(&d, &snap, o.json, timed_out);
+    Ok(code)
+}
+
+fn run(o: Opts) -> Result<i32, Fail> {
+    use std::os::unix::process::CommandExt;
+    let mut c = Checker::new(o.profile.as_deref())?;
+    let me = std::process::id();
+    let say = |d: &Decision| eprintln!("spawnck: waiting · {}", d.why);
+    match wait_for_room(&mut c, &o.needs, o.timeout, Some(me), say)? {
+        Waited::Go(..) => {}
+        Waited::Never(d, _) => {
+            eprintln!("spawnck: deny · {}", d.why);
+            return Ok(EXIT_DENY);
+        }
+        Waited::TimedOut(d, _) => {
+            eprintln!("spawnck: timed out waiting · {}", d.why);
+            return Ok(EXIT_WAIT);
+        }
+    }
+    crate::peak::report();
+    let err = std::process::Command::new(&o.command[0])
+        .args(&o.command[1..])
+        .exec();
+    eprintln!("spawnck: cannot run {:?}: {err}", o.command[0]);
+    Ok(if err.kind() == std::io::ErrorKind::NotFound {
+        127
+    } else {
+        126
+    })
+}
+
+fn status(o: &Opts) -> Result<i32, Fail> {
+    let mut c = Checker::new(o.profile.as_deref())?;
+    let snap = c.snapshot(&Needs::default())?;
+    let book = Book::open(false).map_err(internal)?;
+    let held = book.reserved();
+    let d = decide(&snap, &c.profile, &held, None);
+    let mut buf = Vec::with_capacity(OUT_BUF);
+    if o.json {
+        out::decision_json(&mut buf, &d, &snap, false);
+        buf.push(b'\n');
+    } else {
+        out::status(&mut buf, &d, &snap, &c.profile, &held, book.leases());
+    }
+    drop(book);
+    out::flush(&buf);
+    Ok(out::exit_code(d.verdict))
+}
