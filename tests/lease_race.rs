@@ -182,3 +182,28 @@ fn a_full_book_keeps_large_reservations_over_tiny_ones() {
     assert!(leases.contains("256 active, holding mem 6G"), "{leases}");
     assert_eq!(take("mem=1G", "30s"), Some(75), "only 1G of room is left");
 }
+
+#[test]
+fn status_json_reports_signals_and_leases() {
+    let sb = Sandbox::new("status-json");
+    let roomy = sb.fake(ROOMY_8G);
+    let took = sb
+        .faked(&["check", "--needs", "mem=2G", "--lease", "30s"], &roomy)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(took.code(), Some(0));
+    let out = sb.faked(&["status", "--json"], &roomy).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["v"], "go");
+    assert_eq!(v["profile"], "default");
+    assert_eq!(v["leases"]["active"], 1);
+    assert_eq!(v["leases"]["mem"], "2G");
+    let names: Vec<&str> = v["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["mem_avail", "load"]);
+}
