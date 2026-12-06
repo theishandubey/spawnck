@@ -1,7 +1,8 @@
-use crate::units::parse_size;
+use crate::units::{parse_duration, parse_size};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Amount {
@@ -48,6 +49,7 @@ pub struct Profile {
     pub macos_pressure_warn: u32,
     pub macos_pressure_crit: u32,
     pub gpu: bool,
+    pub lease_max: Duration,
 }
 
 impl Default for Profile {
@@ -68,6 +70,7 @@ impl Default for Profile {
             macos_pressure_warn: 2,
             macos_pressure_crit: 4,
             gpu: false,
+            lease_max: Duration::from_secs(600),
         }
     }
 }
@@ -90,6 +93,7 @@ struct RawProfile {
     macos_pressure_warn: Option<u32>,
     macos_pressure_crit: Option<u32>,
     gpu: Option<bool>,
+    lease_max: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -192,6 +196,7 @@ fn overlay(base: RawProfile, top: RawProfile) -> RawProfile {
         macos_pressure_warn: top.macos_pressure_warn.or(base.macos_pressure_warn),
         macos_pressure_crit: top.macos_pressure_crit.or(base.macos_pressure_crit),
         gpu: top.gpu.or(base.gpu),
+        lease_max: top.lease_max.or(base.lease_max),
     }
 }
 
@@ -230,6 +235,12 @@ fn apply(p: &mut Profile, raw: &RawProfile) -> Result<(), String> {
     }
     if let Some(v) = raw.gpu {
         p.gpu = v;
+    }
+    if let Some(v) = &raw.lease_max {
+        p.lease_max = parse_duration(v)
+            .ok()
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| format!("lease_max: bad duration {v:?}"))?;
     }
     Ok(())
 }

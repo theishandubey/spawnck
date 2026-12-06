@@ -89,15 +89,32 @@ spawnck top --group
 
 | Command | What it does |
 | --- | --- |
-| `spawnck check` | Gives a verdict now. Add `--lease 30s` to reserve what you asked for. |
-| `spawnck run -- <cmd>` | Waits for room, reserves it, then runs the command in its place. |
+| `spawnck check` | Gives a verdict now. Add `--lease 30s` to reserve what you asked for; it prints the lease id. |
+| `spawnck run -- <cmd>` | Waits for room, reserves it (`--lease`, default 30s), then runs the command in its place. |
 | `spawnck wait` | Blocks until there is room or the timeout passes. |
 | `spawnck top` | Lists the heaviest processes; `--group` folds process trees together. |
 | `spawnck status` | Shows every signal, threshold and active lease. |
+| `spawnck release <id>` | Frees a lease before its time runs out. |
 | `spawnck serve` | Runs the MCP server on stdio. |
 | `spawnck skill` | Prints the agent skill. |
 
-Common flags: `--needs mem=2G,gpu=1G,cpu=2`, `--profile <name>`, `--timeout 5m`, `--json`.
+Common flags: `--needs mem=2G,gpu=1G,cpu=2`, `--profile <name>`, `--lease 2m`, `--timeout 5m`, `--json`.
+
+### Leases
+
+A lease reserves what a job needs for as long as you expect it to take, so parallel callers can't claim the same room.
+
+- Give the expected time with `--lease`. The profile's `lease_max` (default 10 minutes) caps it.
+- A lease ends on its own when its time runs out. A `run` lease also ends when the command exits.
+- Done early? `spawnck release <id>` frees it at once.
+
+```console
+$ spawnck check --needs mem=2G --lease 5m
+go · ok · mem available 8G · fits 4 · lease 9f3c2a71d04e8b16 for 300s
+
+$ spawnck release 9f3c2a71d04e8b16
+9f3c2a71d04e8b16 released
+```
 
 On macOS, `top` can't read the memory and CPU of other users' processes without root, so they show as 0.
 
@@ -130,13 +147,14 @@ claude mcp add spawnck -- spawnck serve
 ```
 
 Any MCP client that runs stdio servers works the same way.
-Agents get three tools:
+Agents get four tools:
 
 | Tool | Use it to |
 | --- | --- |
 | `check` | Ask before spawning sub-agents or heavy commands. |
 | `wait` | Pause until the machine has room, without polling. |
 | `top` | See what is using memory and CPU. |
+| `release` | Free a lease from `check` when the job ends early. |
 
 ### Agent skill
 
@@ -210,6 +228,7 @@ mem_reserve    = "1G"    # never hand this out
 mem_avail_warn = "15%"
 mem_avail_crit = "5%"
 load_per_core_warn = 1.5
+lease_max = "10m"        # longest lease anyone can take
 
 [profile.agents]
 inherit = "default"

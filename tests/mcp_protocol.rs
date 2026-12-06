@@ -80,7 +80,7 @@ fn scripted_legacy_session() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["check", "wait", "top"]);
+    assert_eq!(names, ["check", "wait", "top", "release"]);
     let check = tool_json(&out[2]);
     assert_eq!(
         (check["v"].as_str(), check["fits"].as_u64()),
@@ -286,4 +286,35 @@ fn config_edits_apply_to_a_running_server() {
     drop(ask);
     drop(stdin);
     assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn a_check_lease_can_be_released_over_mcp() {
+    let sb = Sandbox::new("mcprelease");
+    let first = session(
+        &sb,
+        &[call(1, "check", json!({"needs":"mem=7G","lease_s":3600}))],
+    );
+    let lease = tool_json(&first[0])["lease"].clone();
+    let id = lease["id"].as_str().unwrap().to_owned();
+    assert!(lease["ttl_s"].as_f64().unwrap() <= 600.0, "{lease}");
+
+    let out = session(
+        &sb,
+        &[
+            call(2, "check", json!({"needs":"mem=7G"})),
+            call(3, "release", json!({"lease":id})),
+            call(4, "check", json!({"needs":"mem=7G"})),
+            call(5, "release", json!({"lease":id})),
+            call(6, "release", json!({})),
+            call(7, "release", json!({"lease":"xyz"})),
+        ],
+    );
+    assert_eq!(tool_json(&out[0])["v"], "wait");
+    assert_eq!(tool_json(&out[1]), json!({"released":true}));
+    assert_eq!(tool_json(&out[2])["v"], "go");
+    assert_eq!(tool_json(&out[3]), json!({"released":false}));
+    for r in &out[4..] {
+        assert_eq!(r["result"]["isError"], true, "{r}");
+    }
 }

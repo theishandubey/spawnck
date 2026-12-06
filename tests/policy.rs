@@ -398,3 +398,18 @@ fn units() {
     assert_eq!(Size(2 * G).to_string(), "2G");
     assert_eq!(Size(1023).to_string(), "1023B");
 }
+
+#[test]
+fn lease_max_defaults_to_ten_minutes_and_must_be_a_duration() {
+    use std::time::Duration;
+    assert_eq!(
+        resolve_from(None, "default").unwrap().lease_max,
+        Duration::from_secs(600)
+    );
+    let agents = resolve_from(Some("[profile.default]\nlease_max = \"2m\""), "agents").unwrap();
+    assert_eq!(agents.lease_max, Duration::from_secs(120));
+    for bad in ["\"0s\"", "\"soon\"", "30"] {
+        let text = format!("[profile.default]\nlease_max = {bad}");
+        assert!(resolve_from(Some(&text), "default").is_err(), "{bad}");
+    }
+}

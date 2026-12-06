@@ -207,3 +207,137 @@ fn status_json_reports_signals_and_leases() {
         .collect();
     assert_eq!(names, ["mem_avail", "load"]);
 }
+
+fn lease_of(stdout: &[u8]) -> serde_json::Value {
+    let v: serde_json::Value = serde_json::from_slice(stdout).unwrap();
+    v["lease"].clone()
+}
+
+#[test]
+fn a_lease_released_early_frees_its_room() {
+    let sb = Sandbox::new("release");
+    let roomy = sb.fake(ROOMY_8G);
+    let take = || {
+        sb.faked(
+            &["check", "--needs", "mem=7G", "--lease", "10m", "--json"],
+            &roomy,
+        )
+        .output()
+        .unwrap()
+    };
+    let first = take();
+    assert_eq!(first.status.code(), Some(0));
+    let id = lease_of(&first.stdout)["id"].as_str().unwrap().to_owned();
+    assert_eq!(take().status.code(), Some(75));
+
+    let release = |id: &str| sb.faked(&["release", id], &roomy).output().unwrap();
+    let freed = release(&id);
+    assert_eq!(freed.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&freed.stdout),
+        format!("{id} released\n")
+    );
+    let again = release(&id);
+    assert!(String::from_utf8_lossy(&again.stdout).contains("not held"));
+    assert_eq!(release("not-hex").status.code(), Some(64));
+
+    assert_eq!(take().status.code(), Some(0));
+}
+
+#[test]
+fn lease_max_caps_a_long_lease() {
+    let sb = Sandbox::new("leasemax");
+    sb.config("[profile.default]\nlease_max = \"90s\"\n");
+    let roomy = sb.fake(ROOMY_8G);
+    let out = sb
+        .faked(
+            &["check", "--needs", "mem=1G", "--lease", "6h", "--json"],
+            &roomy,
+        )
+        .output()
+        .unwrap();
+    let ttl = lease_of(&out.stdout)["ttl_s"].as_f64().unwrap();
+    assert!((89.0..=90.0).contains(&ttl), "{ttl}");
+    let human = sb
+        .faked(&["check", "--needs", "mem=1G", "--lease", "20s"], &roomy)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&human.stdout).contains(" for 20s"));
+}
+
+#[test]
+fn no_lease_is_reported_without_needs_or_on_wait() {
+    let sb = Sandbox::new("nolease");
+    let roomy = sb.fake(ROOMY_8G);
+    let json = |args: &[&str]| lease_of(&sb.faked(args, &roomy).output().unwrap().stdout);
+    assert!(json(&["check", "--lease", "30s", "--json"]).is_null());
+    assert!(json(&["check", "--needs", "mem=1G", "--json"]).is_null());
+    assert!(json(&["check", "--needs", "mem=9G", "--lease", "30s", "--json"]).is_null());
+}
+
+#[test]
+fn run_holds_its_lease_for_the_given_time() {
+    let sb = Sandbox::new("runlease");
+    let roomy = sb.fake(ROOMY_8G);
+    let out = sb
+        .faked(
+            &[
+                "run",
+                "--needs",
+                "mem=1G",
+                "--lease",
+                "5m",
+                "--",
+                bin(),
+                "status",
+                "--json",
+            ],
+            &roomy,
+        )
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["leases"]["active"], 1, "{v}");
+    let human = sb
+        .faked(
+            &[
+                "run",
+                "--needs",
+                "mem=1G",
+                "--lease",
+                "5m",
+                "--",
+                bin(),
+                "status",
+            ],
+            &roomy,
+        )
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&human.stdout);
+    assert!(
+        text.contains("299s left") || text.contains("300s left"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_zero_lease_or_a_malformed_id_is_a_usage_error() {
+    let sb = Sandbox::new("leasebad");
+    let roomy = sb.fake(ROOMY_8G);
+    let code = |args: &[&str]| sb.faked(args, &roomy).output().unwrap().status.code();
+    assert_eq!(
+        code(&["check", "--needs", "mem=1G", "--lease", "0s"]),
+        Some(64)
+    );
+    assert_eq!(
+        code(&["run", "--needs", "mem=1G", "--lease", "0ms", "--", "true"]),
+        Some(64)
+    );
+    for bad in ["+1f", "", "12345678901234567", "x1"] {
+        assert_eq!(code(&["release", bad]), Some(64), "{bad:?}");
+    }
+    let status = sb.faked(&["status", "--json"], &roomy).output().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(v["lease_max_s"], 600);
+}
