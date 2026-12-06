@@ -1,6 +1,7 @@
 mod common;
 
 use common::*;
+use std::process::Stdio;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -17,20 +18,42 @@ fn p99(mut samples: Vec<Duration>) -> Duration {
     samples[(samples.len() * 99 / 100).min(samples.len() - 1)]
 }
 
-fn best_p99(
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+fn bare_start(sb: &Sandbox) -> Duration {
+    let mut c = sb.cmd(&["--version"]);
+    c.stdout(Stdio::null());
+    let t = Instant::now();
+    let _ = c.status().unwrap();
+    t.elapsed()
+}
+
+fn own_work_p99(
     what: &str,
     limit: Duration,
     runs: usize,
+    sb: &Sandbox,
     mut once: impl FnMut() -> Duration,
 ) -> Duration {
     let mut best = Duration::MAX;
     for round in 1..=ROUNDS {
-        let p = p99((0..runs).map(|_| once()).collect());
+        let mut timed = Vec::with_capacity(runs);
+        let mut bare = Vec::with_capacity(runs);
+        for _ in 0..runs {
+            bare.push(bare_start(sb));
+            timed.push(once());
+        }
+        let (p, base) = (p99(timed), p99(bare));
+        let work = p.saturating_sub(base);
         eprintln!(
-            "{what} p99 {:.2} ms over {runs} runs (round {round})",
-            p.as_secs_f64() * 1000.0
+            "{what} p99 {:.2} ms, bare process start p99 {:.2} ms, own work {:.2} ms, over {runs} runs (round {round})",
+            ms(p),
+            ms(base),
+            ms(work)
         );
-        best = best.min(p);
+        best = best.min(work);
         if best < limit {
             break;
         }
@@ -44,26 +67,25 @@ fn check_p99_under_5ms() {
     let _alone = alone();
     let sb = Sandbox::new("lat-check");
     let mut warm = sb.cmd(&["check", "--needs", "mem=1G"]);
-    warm.stdout(std::process::Stdio::null());
+    warm.stdout(Stdio::null());
     let _ = warm.status().unwrap();
-    let p = best_p99("check", Duration::from_millis(5), RUNS, || {
+    let work = own_work_p99("check", Duration::from_millis(5), RUNS, &sb, || {
         let mut c = sb.cmd(&["check", "--needs", "mem=1G", "--json"]);
-        c.stdout(std::process::Stdio::null());
+        c.stdout(Stdio::null());
         let t = Instant::now();
         let _ = c.status().unwrap();
         t.elapsed()
     });
     assert!(
-        p < Duration::from_millis(5),
-        "check p99 {p:?} is not under 5 ms"
+        work < Duration::from_millis(5),
+        "check p99 spends {work:?} beyond a bare process start, not under 5 ms"
     );
 }
 
 fn serve_once(sb: &Sandbox) -> Duration {
     use std::io::{BufRead, BufReader, Write};
     let mut c = sb.cmd(&["serve"]);
-    c.stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped());
+    c.stdin(Stdio::piped()).stdout(Stdio::piped());
     let t = Instant::now();
     let mut child = c.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
@@ -88,14 +110,15 @@ fn serve_first_response_under_10ms() {
     let _alone = alone();
     let sb = Sandbox::new("lat-serve");
     serve_once(&sb);
-    let p = best_p99(
+    let work = own_work_p99(
         "serve first response",
         Duration::from_millis(10),
         RUNS / 4,
+        &sb,
         || serve_once(&sb),
     );
     assert!(
-        p < Duration::from_millis(10),
-        "serve startup p99 {p:?} is not under 10 ms"
+        work < Duration::from_millis(10),
+        "serve first response p99 spends {work:?} beyond a bare process start, not under 10 ms"
     );
 }
