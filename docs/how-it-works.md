@@ -100,3 +100,10 @@ That is why a build with 40 compiler processes shows as one row.
 
 spawnck is one binary (static on Linux) with no daemon and no background threads outside `serve`'s waits.
 It stays under 5 MB of peak memory in every mode and answers `check` in about a millisecond; the test suite measures both on every CI run.
+
+## Related resources
+
+- [Configuration](configuration.md): the thresholds each signal is rated against.
+- [Output and leases](output.md): what each field of an answer means.
+- [Linux PSI documentation](https://docs.kernel.org/accounting/psi.html): how the kernel computes pressure.
+- [cgroup v2 memory controller](https://docs.kernel.org/admin-guide/cgroup-v2.html#memory): `memory.max`, `memory.current` and `memory.stat`.

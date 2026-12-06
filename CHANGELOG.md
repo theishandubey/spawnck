@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `lease_max` profile key caps every lease (default 10m); longer requests are shortened.
 - `status` and `status --json` show `lease_max`.
 - Reference docs in `docs/`: configuration, output and leases, MCP server, and how it works.
+- A contributing guide, and docs shaped on The Good Docs Project templates.
 - `status --json` now reports the profile, each signal with its rating, and active leases.
 
 ### Changed
