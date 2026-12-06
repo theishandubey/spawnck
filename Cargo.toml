@@ -4,6 +4,7 @@ version = "0.1.1"
 edition = "2021"
 license = "MIT"
 description = "Check before you spawn: tells scripts, builds and AI agents whether the machine has room for more work"
+homepage = "https://spawnck.ishandubey.com"
 repository = "https://github.com/theishandubey/spawnck"
 readme = "README.md"
 
