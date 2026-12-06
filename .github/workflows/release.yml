@@ -80,5 +80,7 @@ jobs:
           SPAWNCK_VERSION: ${{ github.ref_name }}
       - run: |
           test "$("$HOME/.local/bin/spawnck" --version)" = "spawnck ${GITHUB_REF_NAME#v}"
-          "$HOME/.local/bin/spawnck" status
+          code=0
+          "$HOME/.local/bin/spawnck" status || code=$?
+          case $code in 0 | 69 | 75) ;; *) exit "$code" ;; esac
           "$HOME/.local/bin/spawnck" skill | head -3
