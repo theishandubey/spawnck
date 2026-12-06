@@ -1,0 +1,25 @@
+[package]
+name = "spawnck"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Check before you spawn: tells scripts, builds and AI agents whether the machine has room for more work"
+repository = "https://github.com/theishandubey/spawnck"
+readme = "README.md"
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+lexopt = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mach2 = "0.5"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
