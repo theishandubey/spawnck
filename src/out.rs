@@ -75,6 +75,34 @@ pub fn decision_json(out: &mut Vec<u8>, d: &Decision, s: &Snapshot, timed_out: b
     out.push(b'}');
 }
 
+pub fn status_json(out: &mut Vec<u8>, d: &Decision, s: &Snapshot, p: &Profile, held: &Reserved) {
+    decision_json(out, d, s, false);
+    out.pop();
+    out.extend_from_slice(b",\"profile\":");
+    json_str(out, &p.name);
+    out.extend_from_slice(b",\"signals\":[");
+    for (i, r) in d.signals.iter().enumerate() {
+        if i > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(b"{\"name\":");
+        json_str(out, r.name);
+        out.extend_from_slice(b",\"rating\":");
+        json_str(out, r.rating.as_str());
+        out.extend_from_slice(b",\"detail\":");
+        json_str(out, &r.detail);
+        out.push(b'}');
+    }
+    let _ = write!(
+        out,
+        "],\"leases\":{{\"active\":{},\"mem\":\"{}\",\"gpu\":\"{}\",\"cpu\":{}}}}}",
+        held.count,
+        Size(held.mem),
+        Size(held.gpu),
+        (held.cpu * 10.0).round() / 10.0
+    );
+}
+
 pub fn decision_human(out: &mut Vec<u8>, d: &Decision, s: &Snapshot) {
     let _ = write!(out, "{} · {}", d.verdict.as_str(), d.why);
     if !d.why.starts_with("mem") {

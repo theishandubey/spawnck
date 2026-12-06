@@ -408,7 +408,7 @@ fn status(o: &Opts) -> Result<i32, Fail> {
     let d = decide(&snap, &c.profile, &held, None);
     let mut buf = Vec::with_capacity(OUT_BUF);
     if o.json {
-        out::decision_json(&mut buf, &d, &snap, false);
+        out::status_json(&mut buf, &d, &snap, &c.profile, &held);
         buf.push(b'\n');
     } else {
         out::status(&mut buf, &d, &snap, &c.profile, &held, leases);
