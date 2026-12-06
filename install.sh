@@ -2,7 +2,11 @@
 set -eu
 
 repo="theishandubey/spawnck"
-base="https://github.com/$repo/releases/latest/download"
+case "${SPAWNCK_VERSION:-latest}" in
+    latest) base="https://github.com/$repo/releases/latest/download" ;;
+    v*) base="https://github.com/$repo/releases/download/$SPAWNCK_VERSION" ;;
+    *) base="https://github.com/$repo/releases/download/v$SPAWNCK_VERSION" ;;
+esac
 dir="${SPAWNCK_INSTALL_DIR:-$HOME/.local/bin}"
 
 fail() {
@@ -40,7 +44,8 @@ else
 fi
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT INT TERM
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT TERM
 
 echo "downloading $archive"
 curl -fsSL "$base/$archive" -o "$tmp/$archive" || fail "download failed: $base/$archive"
