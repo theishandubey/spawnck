@@ -17,6 +17,7 @@ usage:
   spawnck wait  [--needs SPEC] [--profile NAME] [--timeout DUR] [--json]
   spawnck top   [-n 10] [--by mem|cpu] [--group] [--json]
   spawnck status [--profile NAME] [--json]
+  spawnck serve
   spawnck --version
 
 SPEC is mem=2G,gpu=1G,cpu=2. TTL and DUR take ms, s, m or h (30s, 5m).
@@ -67,6 +68,7 @@ enum Cmd {
     Wait,
     Top,
     Status,
+    Serve,
 }
 
 impl Cmd {
@@ -79,6 +81,7 @@ impl Cmd {
                 Cmd::Wait => matches!(flag, "needs" | "profile" | "timeout" | "json"),
                 Cmd::Top => matches!(flag, "n" | "by" | "group" | "json"),
                 Cmd::Status => matches!(flag, "profile" | "json"),
+                Cmd::Serve => false,
             }
     }
 }
@@ -114,6 +117,7 @@ fn dispatch() -> Result<i32, Fail> {
             Some("wait") => Cmd::Wait,
             Some("top") => Cmd::Top,
             Some("status") => Cmd::Status,
+            Some("serve") => Cmd::Serve,
             _ => return Err(usage(format!("unknown command {v:?}"))),
         },
         Some(arg) => return Err(arg.unexpected().into()),
@@ -131,6 +135,7 @@ fn dispatch() -> Result<i32, Fail> {
             crate::top::command(o.top_n.unwrap_or(10), o.by_cpu, o.group, o.json).map_err(internal)
         }
         Cmd::Status => status(&o),
+        Cmd::Serve => crate::mcp::serve().map(|_| 0).map_err(internal),
     }
 }
 
@@ -202,6 +207,13 @@ impl Checker {
             profile: config::load(profile_name).map_err(usage)?,
             source: Source::from_env(),
         })
+    }
+
+    pub fn use_profile(&mut self, name: Option<&str>) -> Result<(), Fail> {
+        if name.unwrap_or("default") != self.profile.name {
+            self.profile = config::load(name).map_err(usage)?;
+        }
+        Ok(())
     }
 
     pub fn snapshot(&mut self, needs: &Needs) -> Result<Snapshot, Fail> {
