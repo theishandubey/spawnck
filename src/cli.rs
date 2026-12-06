@@ -258,10 +258,17 @@ fn check(o: &Opts) -> Result<i32, Fail> {
     let lease = o.lease.map(|ttl| (TTL_ONLY, ttl));
     let (d, snap) = c.decide(&o.needs, lease)?;
     if o.hook {
+        drain_hook_input();
         return Ok(hook_reply(&d));
     }
     print_decision(&d, &snap, o.json, false);
     Ok(out::exit_code(d.verdict))
+}
+
+fn drain_hook_input() {
+    if unsafe { libc::isatty(0) } == 0 {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+    }
 }
 
 fn hook_reply(d: &Decision) -> i32 {
