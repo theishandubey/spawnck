@@ -2,7 +2,7 @@ name: release
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
 env:
   CARGO_TERM_COLOR: always
@@ -71,11 +71,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: sh install.sh
+        env:
+          SPAWNCK_VERSION: ${{ github.ref_name }}
       - run: |
           test "$("$HOME/.local/bin/spawnck" --version)" = "spawnck ${GITHUB_REF_NAME#v}"
           "$HOME/.local/bin/spawnck" status
