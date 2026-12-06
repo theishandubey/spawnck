@@ -152,7 +152,7 @@ Add this to `~/.claude/settings.json`:
       {
         "matcher": "Task|Agent",
         "hooks": [
-          { "type": "command", "command": "spawnck check --profile agents --lease 30s --hook claude" }
+          { "type": "command", "command": "spawnck check --profile agents --needs mem=1G --lease 30s --hook claude" }
         ]
       }
     ]

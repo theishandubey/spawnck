@@ -12,7 +12,7 @@ Add this to `~/.claude/settings.json`, or to a project's `.claude/settings.json`
       {
         "matcher": "Task|Agent",
         "hooks": [
-          { "type": "command", "command": "spawnck check --profile agents --lease 30s --hook claude" }
+          { "type": "command", "command": "spawnck check --profile agents --needs mem=1G --lease 30s --hook claude" }
         ]
       }
     ]
@@ -32,11 +32,13 @@ To also gate scripted workflows, which start many sub-agents at once, use `"Task
 | deny | 2 | The spawn is blocked, with advice to work without sub-agents for now. |
 | bad config or internal error | 64 or 70 | The spawn goes ahead and you see a hook error notice. spawnck fails open, so a broken install never stops your agent. |
 
-`--lease 30s` reserves the room for 30 seconds, so several sub-agents that start at the same moment can't all claim the same free memory.
-The hook reads and discards the tool call JSON that Claude Code sends on stdin.
+`--needs mem=1G --lease 30s` reserves 1 GB for each sub-agent for 30 seconds, so several sub-agents that start at the same moment can't all claim the same free memory.
+A lease without `--needs` reserves nothing.
+Raise `mem=1G` if your sub-agents run builds or tests that need more.
+The hook reads and discards the tool call JSON that Claude Code sends on stdin, and stops reading once stdin has been idle for 200 ms.
 
 ## Try it without Claude Code
 
 ```sh
-echo '{}' | spawnck check --profile agents --lease 30s --hook claude; echo "exit $?"
+echo '{}' | spawnck check --profile agents --needs mem=1G --lease 30s --hook claude; echo "exit $?"
 ```
