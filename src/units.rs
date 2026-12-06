@@ -28,11 +28,17 @@ impl Needs {
 
 pub fn parse_needs(spec: &str) -> Result<Needs, String> {
     let mut needs = Needs::default();
+    let mut seen: Vec<&str> = Vec::with_capacity(3);
     for part in spec.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         let (key, value) = part
             .split_once('=')
             .ok_or_else(|| format!("needs: expected key=value, got {part:?}"))?;
-        match key.trim() {
+        let key = key.trim();
+        if seen.contains(&key) {
+            return Err(format!("needs: {key} given twice"));
+        }
+        seen.push(key);
+        match key {
             "mem" => needs.mem = parse_size(value)?,
             "gpu" => needs.gpu = parse_size(value)?,
             "cpu" => {
