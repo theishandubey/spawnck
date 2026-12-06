@@ -118,7 +118,7 @@ pre,.scroll{overflow-x:auto}
     <h1>Meet spawnck.<br>Check before you spawn.</h1>
     <p class="lede">Agents spawn sub-agents, builds fan out, containers pile up, and the machine freezes. spawnck answers one question before any of it starts: is there room?</p>
     <div class="cmdrow" id="install-hero">
-      <div class="cmd"><code><span class="p">$ </span>curl -fsSL spawnck.ishandubey.com/install | sh</code><button class="copy" type="button" data-copy="curl -fsSL spawnck.ishandubey.com/install | sh">Copy</button></div>
+      <div class="cmd"><code><span class="p">$ </span>curl -fsSL https://spawnck.ishandubey.com/install | sh</code><button class="copy" type="button" data-copy="curl -fsSL https://spawnck.ishandubey.com/install | sh">Copy</button></div>
       <a class="btn sec" href="https://github.com/theishandubey/spawnck">View on GitHub</a>
     </div>
     <div class="plats"><span class="chip"><b>Linux</b> x86_64 and ARM64</span><span class="chip"><b>macOS</b> Apple Silicon and Intel</span><span class="chip"><b>MIT</b> licensed</span></div>
@@ -141,23 +141,23 @@ pre,.scroll{overflow-x:auto}
 <span class="o">●</span> Read(<span class="u">src/api/routes.ts</span>)
   <span class="m">⎿ 212 lines</span></div>
 <div class="pane"><span class="h">zsh</span><span class="g">$</span> <span class="u">spawnck check --needs mem=2G</span>
-<span class="y">wait</span> · mem available 1.2G, need 2G · fits 0
+<span class="y">wait</span> · mem available 2.2G &lt; warn 2.4G · fits 0
      · cpu pressure 9%
 
 <span class="g">$</span> <span class="u">spawnck top -n 4 --group</span>
-<span class="m">   PID  NAME        RSS   CPU%  PROCS</span>
-  4121  node       3.9G   182     12
-  2210  claude     1.2G    41      9
-  3307  docker     0.9G    23      4
-   988  code       0.6G     6      7
+<span class="m">    PID  NAME                         RSS   CPU%  PROCS</span>
+   4121  node                        3.9G  182.0     12
+   2210  claude                      1.2G   41.0      9
+   3307  docker                      0.9G   23.0      4
+    988  code                        0.6G    6.0      7
 
 <span class="g">$</span> <span class="b">▍</span></div>
       </div>
       <div class="meters" aria-label="Machine signals">
         <div class="mt y"><div class="row"><span>mem</span><b>86%</b></div><div class="track"><span class="fill" style="width:86%"></span><span class="warn" style="left:85%"></span></div><small>13.8G of 16G · 1.2G usable</small></div>
         <div class="mt y"><div class="row"><span>cpu</span><b>78%</b></div><div class="track"><span class="fill" style="width:78%"></span></div><small>across 8 cores</small></div>
-        <div class="mt y"><div class="row"><span>load / core</span><b>1.9</b></div><div class="track"><span class="fill" style="width:63%"></span><span class="warn" style="left:50%"></span></div><small>warn at 1.5 · critical 3.0</small></div>
-        <div class="mt y"><div class="row"><span>mem pressure</span><b>18%</b></div><div class="track"><span class="fill" style="width:36%"></span><span class="warn" style="left:20%"></span></div><small>warn at 10% · critical 25%</small></div>
+        <div class="mt g"><div class="row"><span>load / core</span><b>0.8</b></div><div class="track"><span class="fill" style="width:27%"></span><span class="warn" style="left:50%"></span></div><small>warn at 1.5 · critical 3.0</small></div>
+        <div class="mt g"><div class="row"><span>mem pressure</span><b>6%</b></div><div class="track"><span class="fill" style="width:12%"></span><span class="warn" style="left:20%"></span></div><small>warn at 10% · critical 25%</small></div>
       </div>
     </div>
     <p class="sample">Sample session</p>
@@ -209,7 +209,7 @@ fi</pre></div>
       <div class="c"><h3>See what's eating the machine</h3><p>The heaviest process trees, with agent children folded in.</p><pre class="code">spawnck top --group</pre></div>
       <div class="c"><h3>Fan out safely</h3><p>Parallel jobs that only start when there's room.</p><pre class="code">ls jobs/*.sh | xargs -P 8 -I{} \
   spawnck run --needs mem=1G -- sh {}</pre></div>
-      <div class="c"><h3>Load a local model</h3><p>Set <code>gpu = true</code> in your config to check NVIDIA GPU memory.</p><pre class="code">spawnck run --needs gpu=3G -- ./serve-model</pre></div>
+      <div class="c"><h3>Load a local model</h3><p>Asking for <code>gpu=</code> checks NVIDIA GPU memory with <code>nvidia-smi</code>.</p><pre class="code">spawnck run --needs gpu=3G -- ./serve-model</pre></div>
     </div>
   </div>
 </section>
@@ -256,7 +256,7 @@ fi</pre></div>
     <div>
       <h2>No double-booking</h2>
       <p class="lede">Ten agents checking at the same moment would all see the same free memory and all start. A short lease reserves what each caller asked for, so only as many jobs start as actually fit.</p>
-      <p class="lede">Leases live in one locked file. No daemon, nothing running in the background. They end when their time runs out, when their process exits, or when released early.</p>
+      <p class="lede">Leases live in one locked file. No daemon, nothing running in the background. They end when their time runs out, when the command <code>spawnck run</code> started exits, or when released early.</p>
     </div>
     <div class="book" role="img" aria-label="Ten callers each ask for 1 GB with 6 GB free; six get a lease and four are told to wait">
       <div class="head"><span>10 callers, each --needs mem=1G</span><span>6G usable</span></div>
@@ -316,7 +316,7 @@ td{color:var(--mute)}
   <div class="wrap">
     <h2>Small enough to forget it's there</h2>
     <div class="grid">
-      <div class="f"><div class="n">~3 MB</div><h3>Of memory</h3><p>A hard 5 MB cap, measured in CI on Linux and macOS in every mode.</p></div>
+      <div class="f"><div class="n">~2 MB</div><h3>Of memory</h3><p>Under 1 MB on Linux. A hard 5 MB cap, measured in CI on Linux and macOS in every mode.</p></div>
       <div class="f"><div class="n">&lt; 1 MB</div><h3>One binary</h3><p>Written in Rust. No runtime, no dependencies, nothing else to install.</p></div>
       <div class="f"><div class="n">&lt; 5 ms</div><h3>Per check</h3><p>Fast enough to put in front of every spawn without anyone noticing.</p></div>
       <div class="f"><div class="n">0%</div><h3>Idle CPU</h3><p>No daemon, no background polling. It only runs when asked.</p></div>
@@ -339,7 +339,7 @@ td{color:var(--mute)}
     <h2>Install spawnck</h2>
     <p>Downloads the latest release for your machine, checks its SHA-256 checksum and installs to ~/.local/bin, without sudo. Run it again any time to upgrade.</p>
     <div class="cmdrow" style="margin-top:4px">
-      <div class="cmd"><code><span class="p">$ </span>curl -fsSL spawnck.ishandubey.com/install | sh</code><button class="copy" type="button" data-copy="curl -fsSL spawnck.ishandubey.com/install | sh">Copy</button></div>
+      <div class="cmd"><code><span class="p">$ </span>curl -fsSL https://spawnck.ishandubey.com/install | sh</code><button class="copy" type="button" data-copy="curl -fsSL https://spawnck.ishandubey.com/install | sh">Copy</button></div>
       <a class="btn sec" href="https://github.com/theishandubey/spawnck#readme">Read the docs</a>
     </div>
   </div>
