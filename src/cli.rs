@@ -25,6 +25,7 @@ SPEC is mem=2G,gpu=1G,cpu=2. TTL and DUR take ms, s, m or h (30s, 5m).
 exit codes: 0 go, 75 wait, 69 deny, 64 bad usage, 70 internal error (treat as go)
 ";
 
+const HOOK_INPUT_IDLE_MS: i32 = 200;
 pub const LEASE_TTL: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(500);
 
@@ -254,11 +255,13 @@ impl Checker {
 }
 
 fn check(o: &Opts) -> Result<i32, Fail> {
+    if o.hook {
+        drain_hook_input();
+    }
     let mut c = Checker::new(o.profile.as_deref())?;
     let lease = o.lease.map(|ttl| (TTL_ONLY, ttl));
     let (d, snap) = c.decide(&o.needs, lease)?;
     if o.hook {
-        drain_hook_input();
         return Ok(hook_reply(&d));
     }
     print_decision(&d, &snap, o.json, false);
@@ -266,8 +269,24 @@ fn check(o: &Opts) -> Result<i32, Fail> {
 }
 
 fn drain_hook_input() {
-    if unsafe { libc::isatty(0) } == 0 {
-        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+    if unsafe { libc::isatty(0) } != 0 {
+        return;
+    }
+    let mut buf = [0u8; 4096];
+    loop {
+        let mut fd = libc::pollfd {
+            fd: 0,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ready = unsafe { libc::poll(&mut fd, 1, HOOK_INPUT_IDLE_MS) };
+        if ready <= 0 {
+            return;
+        }
+        let n = unsafe { libc::read(0, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+        if n <= 0 {
+            return;
+        }
     }
 }
 
