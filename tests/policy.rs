@@ -387,6 +387,8 @@ fn units() {
     );
     assert!(parse_needs("ram=2G").is_err());
     assert!(parse_needs("mem").is_err());
+    assert!(parse_needs("mem=1G,mem=2G").is_err());
+    assert!(parse_needs("mem=1G, cpu=2 ,gpu=1G").is_ok());
     assert_eq!(parse_duration("30s").unwrap(), Duration::from_secs(30));
     assert_eq!(parse_duration("5m").unwrap(), Duration::from_secs(300));
     assert_eq!(parse_duration("250ms").unwrap(), Duration::from_millis(250));
