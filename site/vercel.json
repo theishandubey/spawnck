@@ -1,0 +1,10 @@
+{
+  "cleanUrls": true,
+  "redirects": [
+    {
+      "source": "/install",
+      "destination": "https://raw.githubusercontent.com/theishandubey/spawnck/main/install.sh",
+      "permanent": false
+    }
+  ]
+}
