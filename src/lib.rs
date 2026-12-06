@@ -5,4 +5,5 @@ pub mod out;
 pub mod peak;
 pub mod policy;
 pub mod signals;
+pub mod top;
 pub mod units;

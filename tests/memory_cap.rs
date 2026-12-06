@@ -71,3 +71,12 @@ fn run_before_exec() {
     assert_eq!(f.code, 0, "{}", String::from_utf8_lossy(&f.stderr));
     assert_under_cap("run", &f);
 }
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "measure the release build")]
+fn top_group_over_the_full_process_list() {
+    let sb = Sandbox::new("mem-top");
+    let f = run_measured(sb.cmd(&["top", "--group", "-n", "20", "--json"]), None);
+    assert_eq!(f.code, 0, "{}", String::from_utf8_lossy(&f.stderr));
+    assert_under_cap("top --group", &f);
+}
