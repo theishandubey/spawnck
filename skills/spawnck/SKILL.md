@@ -34,13 +34,14 @@ If you cannot estimate, leave `needs` out and rely on the verdict.
 | go | 0 | Proceed. `fits` says how many jobs of that size fit; spawn at most that many. |
 | wait | 75 | Do not spawn now. Use `wait` (timeout up to 120 s), then check again, or run fewer jobs in parallel. |
 | deny | 69 | Do not spawn. Tell the user the `why` field and suggest a smaller job or fewer parallel jobs. |
+| usage | 64 | Your arguments or the user's config are wrong. Read stderr, fix the command and run it again. This is not a verdict. |
 | error | 70 | spawnck failed. Proceed carefully and mention the error to the user. |
 
 ## 5. Reserve before you launch
 
 When you will spawn right away, reserve the resources so parallel callers cannot take them:
 
-- MCP: `check` with `lease_s: 30`.
+- MCP: `check` with `needs` and `lease_s: 30`. A lease without `needs` reserves nothing.
 - CLI: `spawnck check --needs mem=2G --lease 30s --json`.
 - For a shell command, `spawnck run --needs mem=2G -- <command>` waits, reserves and runs in one step.
 
