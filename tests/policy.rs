@@ -211,6 +211,15 @@ fn pressure_signals_rate_against_the_profile() {
             },
             Verdict::Go,
         ),
+        (
+            Snapshot {
+                swap_total: Some(3 * G),
+                swap_used: Some(2 * G + G / 10),
+                macos_pressure: Some(1),
+                ..base
+            },
+            Verdict::Go,
+        ),
     ];
     for (snap, want) in cases {
         let d = decide(&snap, &p, &Reserved::default(), None);

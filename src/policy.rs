@@ -95,7 +95,18 @@ pub fn rate(s: &Snapshot, p: &Profile, held: &Reserved) -> Vec<SignalRating> {
     }
 
     if let (Some(total), Some(used)) = (s.swap_total, s.swap_used) {
-        if total > 0 {
+        let swap_grows_on_demand = s.macos_pressure.is_some();
+        if swap_grows_on_demand {
+            push(
+                "swap_used",
+                Rating::Ok,
+                format!(
+                    "swap used {} of {} (not rated: macOS adds swap as needed)",
+                    Size(used),
+                    Size(total)
+                ),
+            );
+        } else if total > 0 {
             let warn = p.swap_used_warn.of(total);
             let crit = p.swap_used_crit.of(total);
             let rating = level(used as f64, warn as f64, crit as f64);
