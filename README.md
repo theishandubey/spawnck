@@ -1,0 +1,230 @@
+# spawnck
+
+**Check before you spawn.** spawnck tells your scripts, builds and AI agents whether the machine has room for more work, before they start it.
+
+```console
+$ spawnck check --needs mem=4G
+wait · mem available 2.8G, need 4G · cpu pressure 12%
+```
+
+A single binary for Linux and macOS.
+It uses under 5 MB of RAM and answers in milliseconds.
+
+## Why spawnck
+
+Parallel work fails in an ugly way: agents spawn sub-agents, builds fan out, containers pile up, and the machine runs out of memory or swaps itself to a halt.
+spawnck puts one question in front of every launch: is there room?
+
+- **Go, wait or deny.** A clear verdict and exit code, not a wall of metrics.
+- **Declare the cost.** Say what a job needs (`--needs mem=2G`) and get an exact answer, plus how many more would fit.
+- **No double-booking.** Short leases stop ten callers from grabbing the same free memory at once.
+- **Reads real pressure.** Linux PSI and macOS memory pressure, not just free memory and load average.
+- **Container aware.** Respects cgroup v2 memory and CPU limits.
+- **Built for agents.** A built-in MCP server and a ready-made Claude Code hook.
+- **Tiny.** Under 5 MB of RAM, zero background CPU, no daemon.
+
+spawnck never kills, pauses or queues anything.
+It only answers.
+
+## Install
+
+Run this on Linux or macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/theishandubey/spawnck/main/install.sh | sh
+```
+
+The script detects your OS and CPU, downloads the latest release, checks its SHA-256 checksum and installs to `~/.local/bin`, without `sudo`.
+Run it again at any time to upgrade to the newest version.
+Set `SPAWNCK_INSTALL_DIR` to install somewhere else.
+
+### Check the install
+
+```sh
+spawnck --version
+spawnck status
+```
+
+## Quick start
+
+```sh
+# Is there room right now?
+spawnck check
+
+# Room for a job that needs 2 GB of memory and 2 cores?
+spawnck check --needs mem=2G,cpu=2
+
+# Wait for room, then run the command
+spawnck run --needs mem=2G -- make test
+
+# What is using the machine?
+spawnck top --group
+```
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `spawnck check` | Gives a verdict now. Add `--lease 30s` to reserve what you asked for. |
+| `spawnck run -- <cmd>` | Waits for room, reserves it, then runs the command in its place. |
+| `spawnck wait` | Blocks until there is room or the timeout passes. |
+| `spawnck top` | Lists the heaviest processes; `--group` folds process trees together. |
+| `spawnck status` | Shows every signal, threshold and active lease. |
+| `spawnck serve` | Runs the MCP server on stdio. |
+| `spawnck skill` | Prints the agent skill. |
+
+Common flags: `--needs mem=2G,gpu=1G,cpu=2`, `--profile <name>`, `--timeout 5m`, `--json`.
+
+On macOS, `top` can't read the memory and CPU of other users' processes without root, so they show as 0.
+
+## Exit codes
+
+| Code | Verdict | Meaning |
+| --- | --- | --- |
+| 0 | go | There is room. |
+| 75 | wait | Busy right now, or the job doesn't fit yet. Try again later. |
+| 69 | deny | Critical pressure, or the job is bigger than this machine can ever give. |
+| 64 | - | Bad arguments or config. |
+| 70 | - | Internal error. Treat as go. |
+
+Use it in any script:
+
+```sh
+if spawnck check --needs mem=8G; then
+  ./train.sh
+fi
+```
+
+## Use with AI agents
+
+### MCP server
+
+Add spawnck to Claude Code:
+
+```sh
+claude mcp add spawnck -- spawnck serve
+```
+
+Any MCP client that runs stdio servers works the same way.
+Agents get three tools:
+
+| Tool | Use it to |
+| --- | --- |
+| `check` | Ask before spawning sub-agents or heavy commands. |
+| `wait` | Pause until the machine has room, without polling. |
+| `top` | See what is using memory and CPU. |
+
+### Agent skill
+
+The spawnck skill teaches your agent when to check, how to act on each verdict, and which interface to use.
+It uses the MCP tools when they are loaded, falls back to the CLI, and can help you set up the MCP server.
+
+Install it with the [skills CLI](https://skills.sh), which works with Claude Code, Codex, Cursor, OpenCode and many more agents:
+
+```sh
+# This project only
+npx skills add theishandubey/spawnck
+
+# All projects, Claude Code only
+npx skills add theishandubey/spawnck -g -a claude-code
+```
+
+The skill also ships inside every release.
+To save it by hand:
+
+```sh
+mkdir -p ~/.claude/skills/spawnck
+spawnck skill > ~/.claude/skills/spawnck/SKILL.md
+```
+
+Use the skill, the MCP server, or both.
+Each works on its own.
+
+### Claude Code hook
+
+A hook makes the check automatic: if the machine is full, the sub-agent spawn is blocked and the model is told why.
+Add this to `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Task|Agent",
+        "hooks": [
+          { "type": "command", "command": "spawnck check --profile agents --lease 30s --hook claude" }
+        ]
+      }
+    ]
+  }
+}
+```
+
+[hooks/claude-code.md](hooks/claude-code.md) explains what the hook does on each verdict.
+
+## More examples
+
+```sh
+# Parallel jobs that only start when there is room
+ls jobs/*.sh | xargs -P 8 -I{} spawnck run --needs mem=1G -- sh {}
+
+# A container launch
+spawnck run --needs mem=4G -- docker run --rm my-image
+
+# A local LLM that needs GPU memory (uses the gpu profile from Configuration)
+spawnck run --profile gpu --needs gpu=3G -- ./serve-model
+```
+
+## Configuration
+
+spawnck works with no config.
+To tune it, create `~/.config/spawnck/config.toml`:
+
+```toml
+[profile.default]
+mem_reserve    = "1G"    # never hand this out
+mem_avail_warn = "15%"
+mem_avail_crit = "5%"
+load_per_core_warn = 1.5
+
+[profile.agents]
+inherit = "default"
+mem_avail_warn = "25%"   # agents grow fast; keep more room
+
+[profile.gpu]
+inherit = "default"
+gpu = true                # probe NVIDIA GPU memory
+```
+
+Run `spawnck status` to see the thresholds in effect.
+
+## How it decides
+
+1. Reads memory, swap, load, pressure and container limits straight from the kernel.
+2. Rates each signal ok, warn or critical against the profile.
+3. Subtracts memory already reserved by other callers' leases.
+4. Returns the worst rating: ok is go, warn is wait, critical is deny.
+
+If a signal isn't available on your system, spawnck skips it and decides from the rest.
+
+## Platform support
+
+| Signal | Linux | macOS |
+| --- | --- | --- |
+| Memory and swap | Yes | Yes |
+| Load per core | Yes | Yes |
+| Memory pressure | Yes (PSI) | Yes (system pressure level) |
+| CPU and I/O pressure | Yes (PSI) | No |
+| Container limits | Yes (cgroup v2) | Not applicable |
+| GPU memory | NVIDIA, opt-in | Shared with system memory |
+
+Prebuilt binaries: Linux x86_64 and aarch64, macOS Apple Silicon and Intel.
+
+## Contributing
+
+Issues and pull requests are welcome.
+Please open an issue before starting a large change.
+
+## License
+
+MIT
