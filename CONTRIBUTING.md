@@ -174,6 +174,7 @@ If yours has had no reply for a week, leave a comment on it.
 Maintainers cut releases:
 
 1. Move the `Unreleased` changelog entries under the new version, and bump `version` in `Cargo.toml`.
+   Update the binary size table in the README from the release build of each target.
 2. Merge to `main`, then push a tag such as `v0.1.1`.
 3. The release workflow builds Linux x86_64 and aarch64 and macOS Apple silicon and Intel binaries, publishes them with SHA-256 checksums, and installs each one with `install.sh` to check it works.
 

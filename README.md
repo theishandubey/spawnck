@@ -11,6 +11,7 @@
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
   <img alt="Platforms: Linux and macOS" src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey">
   <img alt="Peak memory under 5 MB" src="https://img.shields.io/badge/RAM-%3C%205%20MB-brightgreen">
+  <img alt="Binary under 1 MB" src="https://img.shields.io/badge/binary-%3C%201%20MB-brightgreen">
   <a href="#mcp-server"><img alt="MCP server" src="https://img.shields.io/badge/MCP-server-8A2BE2"></a>
   <img alt="Written in Rust" src="https://img.shields.io/badge/rust-stable-orange?logo=rust">
 </p>
@@ -278,7 +279,16 @@ If a signal isn't available on your system, spawnck skips it and decides from th
 | Container limits | Yes (cgroup v2) | Not applicable |
 | GPU memory | NVIDIA, opt-in | Shared with system memory |
 
-Prebuilt binaries: Linux x86_64 and aarch64, macOS Apple Silicon and Intel.
+Prebuilt binaries, sizes as of 0.1.1:
+
+| Target | Binary size |
+| --- | --- |
+| Linux x86_64 (static, musl) | 825 KB |
+| Linux aarch64 (static, musl) | 724 KB |
+| macOS Apple silicon | 623 KB |
+| macOS Intel | 646 KB |
+
+The release tests fail if the binary reaches 1 MB.
 
 ## Troubleshoot
 
