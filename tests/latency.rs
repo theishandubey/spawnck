@@ -1,9 +1,15 @@
 mod common;
 
 use common::*;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const RUNS: usize = 200;
+static ALONE: Mutex<()> = Mutex::new(());
+
+fn alone() -> MutexGuard<'static, ()> {
+    ALONE.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 fn p99(mut samples: Vec<Duration>) -> Duration {
     samples.sort();
@@ -13,6 +19,7 @@ fn p99(mut samples: Vec<Duration>) -> Duration {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "time the release build")]
 fn check_p99_under_5ms() {
+    let _alone = alone();
     let sb = Sandbox::new("lat-check");
     let mut warm = sb.cmd(&["check", "--needs", "mem=1G"]);
     warm.stdout(std::process::Stdio::null());
@@ -63,6 +70,7 @@ fn serve_once(sb: &Sandbox) -> Duration {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "time the release build")]
 fn serve_first_response_under_10ms() {
+    let _alone = alone();
     let sb = Sandbox::new("lat-serve");
     serve_once(&sb);
     let samples: Vec<Duration> = (0..RUNS / 4).map(|_| serve_once(&sb)).collect();
