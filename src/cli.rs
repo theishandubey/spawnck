@@ -18,6 +18,7 @@ usage:
   spawnck top   [-n 10] [--by mem|cpu] [--group] [--json]
   spawnck status [--profile NAME] [--json]
   spawnck serve
+  spawnck skill
   spawnck --version
 
 SPEC is mem=2G,gpu=1G,cpu=2. TTL and DUR take ms, s, m or h (30s, 5m).
@@ -69,6 +70,7 @@ enum Cmd {
     Top,
     Status,
     Serve,
+    Skill,
 }
 
 impl Cmd {
@@ -81,7 +83,7 @@ impl Cmd {
                 Cmd::Wait => matches!(flag, "needs" | "profile" | "timeout" | "json"),
                 Cmd::Top => matches!(flag, "n" | "by" | "group" | "json"),
                 Cmd::Status => matches!(flag, "profile" | "json"),
-                Cmd::Serve => false,
+                Cmd::Serve | Cmd::Skill => false,
             }
     }
 }
@@ -118,6 +120,7 @@ fn dispatch() -> Result<i32, Fail> {
             Some("top") => Cmd::Top,
             Some("status") => Cmd::Status,
             Some("serve") => Cmd::Serve,
+            Some("skill") => Cmd::Skill,
             _ => return Err(usage(format!("unknown command {v:?}"))),
         },
         Some(arg) => return Err(arg.unexpected().into()),
@@ -136,6 +139,10 @@ fn dispatch() -> Result<i32, Fail> {
         }
         Cmd::Status => status(&o),
         Cmd::Serve => crate::mcp::serve().map(|_| 0).map_err(internal),
+        Cmd::Skill => {
+            out::flush(crate::SKILL.as_bytes());
+            Ok(0)
+        }
     }
 }
 
