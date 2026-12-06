@@ -1,14 +1,38 @@
-# spawnck
+<h1 align="center">spawnck</h1>
 
-**Check before you spawn.** spawnck tells your scripts, builds and AI agents whether the machine has room for more work, before they start it.
+<p align="center">
+  <strong>Check before you spawn.</strong><br>
+  spawnck tells your scripts, builds and AI agents whether the machine has room for more work, before they start it.
+</p>
+
+<p align="center">
+  <a href="https://github.com/theishandubey/spawnck/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/theishandubey/spawnck/actions/workflows/ci.yml/badge.svg?branch=main"></a>
+  <a href="https://github.com/theishandubey/spawnck/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/theishandubey/spawnck?sort=semver&color=blue"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
+  <img alt="Platforms: Linux and macOS" src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey">
+  <img alt="Peak memory under 5 MB" src="https://img.shields.io/badge/RAM-%3C%205%20MB-brightgreen">
+  <a href="#mcp-server"><img alt="MCP server" src="https://img.shields.io/badge/MCP-server-8A2BE2"></a>
+  <img alt="Written in Rust" src="https://img.shields.io/badge/rust-stable-orange?logo=rust">
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#use-with-ai-agents">AI agents</a> ·
+  <a href="#configuration">Configuration</a> ·
+  <a href="#exit-codes">Exit codes</a>
+</p>
 
 ```console
+$ spawnck check --needs mem=2G
+go · ok · mem available 8G · fits 4 · cpu pressure 12%
+
 $ spawnck check --needs mem=4G
-wait · mem available 2.8G, need 4G · cpu pressure 12%
+wait · mem available 1.8G, need 4G · fits 0 · cpu pressure 12%
 ```
 
 A single binary for Linux and macOS.
-It uses under 5 MB of RAM and answers in milliseconds.
+It uses under 5 MB of RAM, answers in about 2 ms, and runs no daemon.
 
 ## Why spawnck
 
