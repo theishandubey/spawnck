@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const MAX_LEASES: usize = 256;
+pub const TTL_ONLY: u32 = 0;
 const RECORD: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,7 +37,7 @@ impl Lease {
             cpu_milli: (needs.cpu * 1000.0).round() as u32,
             mem: needs.mem,
             gpu: needs.gpu,
-            expires_ms: now + ttl.as_millis() as u64,
+            expires_ms: now.saturating_add(u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX)),
         }
     }
 
@@ -63,7 +64,7 @@ impl Lease {
     }
 
     fn live(&self, now: u64) -> bool {
-        self.expires_ms > now && pid_alive(self.pid)
+        self.expires_ms > now && (self.pid == TTL_ONLY || pid_alive(self.pid))
     }
 }
 
@@ -83,12 +84,16 @@ impl Book {
                 .create(dir)
                 .map_err(|e| format!("creating {}: {e}", dir.display()))?;
         }
+        if let Some(dir) = path.parent() {
+            check_private(dir)?;
+        }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(&path)
             .map_err(|e| format!("opening {}: {e}", path.display()))?;
         let op = if exclusive {
@@ -197,10 +202,21 @@ pub fn lease_path() -> PathBuf {
     dir.join("leases")
 }
 
-pub fn pid_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
+fn check_private(dir: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta =
+        std::fs::symlink_metadata(dir).map_err(|e| format!("checking {}: {e}", dir.display()))?;
+    let uid = unsafe { libc::getuid() };
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(format!(
+            "{} must be a directory owned by uid {uid} with mode 0700",
+            dir.display()
+        ));
     }
+    Ok(())
+}
+
+pub fn pid_alive(pid: u32) -> bool {
     let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
     rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }

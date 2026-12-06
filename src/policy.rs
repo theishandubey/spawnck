@@ -107,7 +107,7 @@ pub fn rate(s: &Snapshot, p: &Profile, held: &Reserved) -> Vec<SignalRating> {
         }
     }
 
-    if let (Some(load), Some(cores)) = (s.load1, s.cores) {
+    if let (Some(load), Some(cores)) = (s.load1, s.cpus_online.or(s.cores)) {
         if cores > 0.0 {
             let per_core = load / cores;
             let rating = level(
@@ -170,7 +170,10 @@ pub fn decide(s: &Snapshot, p: &Profile, held: &Reserved, needs: Option<&Needs>)
         .mem_avail
         .map(|a| a.saturating_sub(held.mem).saturating_sub(p.mem_reserve));
     let headroom_cpu = match (s.cores, s.load1) {
-        (Some(c), Some(l)) => Some((c - l - held.cpu).max(0.0)),
+        (Some(c), Some(l)) => {
+            let idle = s.cpus_online.unwrap_or(c) - l;
+            Some((c.min(idle) - held.cpu).max(0.0))
+        }
         _ => None,
     };
     let headroom_gpu = match (s.gpu_total, s.gpu_used) {

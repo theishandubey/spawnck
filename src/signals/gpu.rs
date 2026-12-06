@@ -43,8 +43,13 @@ pub fn parse_csv(out: &[u8]) -> Option<(u64, u64)> {
     let mut roomiest: Option<(u64, u64)> = None;
     for line in out.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
         let mut cols = line.split(|&b| b == b',');
-        let used = parse_u64(cols.next()?)? * MIB;
-        let total = parse_u64(cols.next()?)? * MIB;
+        let (Some(used), Some(total)) = (
+            cols.next().and_then(parse_u64),
+            cols.next().and_then(parse_u64),
+        ) else {
+            continue;
+        };
+        let (used, total) = (used * MIB, total * MIB);
         let free = total.saturating_sub(used);
         if roomiest.is_none_or(|(u, t)| free > t.saturating_sub(u)) {
             roomiest = Some((used, total));

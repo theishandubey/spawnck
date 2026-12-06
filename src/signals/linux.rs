@@ -1,4 +1,4 @@
-use super::{usable_cores, Signals, Snapshot};
+use super::{cpus_online, usable_cores, Signals, Snapshot};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -44,10 +44,10 @@ impl Signals for Linux {
     fn read(&mut self) -> Snapshot {
         let mut s = Snapshot::default();
         if let Some(m) = self.load("proc/meminfo") {
-            s.mem_total = meminfo_kb(m, b"MemTotal:").map(|k| k * 1024);
-            s.mem_avail = meminfo_kb(m, b"MemAvailable:").map(|k| k * 1024);
-            let swap_total = meminfo_kb(m, b"SwapTotal:");
-            let swap_free = meminfo_kb(m, b"SwapFree:");
+            s.mem_total = field_value(m, b"MemTotal:").map(|k| k * 1024);
+            s.mem_avail = field_value(m, b"MemAvailable:").map(|k| k * 1024);
+            let swap_total = field_value(m, b"SwapTotal:");
+            let swap_free = field_value(m, b"SwapFree:");
             s.swap_total = swap_total.map(|k| k * 1024);
             if let (Some(t), Some(f)) = (swap_total, swap_free) {
                 s.swap_used = Some(t.saturating_sub(f) * 1024);
@@ -65,6 +65,7 @@ impl Signals for Linux {
             .and_then(|p| psi_avg10(p, b"some"));
         s.load1 = self.load("proc/loadavg").and_then(first_f32);
         s.cores = usable_cores();
+        s.cpus_online = cpus_online();
 
         if let Some(dir) = self.cgroup_dir() {
             apply_cgroup(self, &dir, &mut s);
@@ -80,7 +81,14 @@ fn apply_cgroup(l: &mut Linux, leaf: &Path, s: &mut Snapshot) {
         let Some(max) = l.cgroup_file(dir, "memory.max").and_then(limit_value) else {
             continue;
         };
-        let current = l.cgroup_file(dir, "memory.current").and_then(parse_u64);
+        let reclaimable = l
+            .cgroup_file(dir, "memory.stat")
+            .and_then(|st| field_value(st, b"inactive_file "))
+            .unwrap_or(0);
+        let current = l
+            .cgroup_file(dir, "memory.current")
+            .and_then(parse_u64)
+            .map(|c| c.saturating_sub(reclaimable));
         s.mem_limit = Some(s.mem_limit.map_or(max, |m| m.min(max)));
         s.mem_total = Some(s.mem_total.map_or(max, |t| t.min(max)));
         if let Some(cur) = current {
@@ -112,7 +120,7 @@ pub fn read_into<'a>(path: &Path, buf: &'a mut [u8]) -> Option<&'a [u8]> {
     Some(&buf[..len])
 }
 
-pub fn meminfo_kb(buf: &[u8], key: &[u8]) -> Option<u64> {
+pub fn field_value(buf: &[u8], key: &[u8]) -> Option<u64> {
     buf.split(|&b| b == b'\n')
         .find(|line| line.starts_with(key))
         .and_then(|line| parse_u64(&line[key.len()..]))

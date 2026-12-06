@@ -57,6 +57,70 @@ fn leases_expire_at_their_ttl() {
 }
 
 #[test]
+fn a_check_lease_outlives_its_caller_until_the_ttl() {
+    let sb = Sandbox::new("ttl-only");
+    let roomy = sb.fake(ROOMY_8G);
+    let shell = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!("{} check --needs mem=7G --lease 30s", bin()))
+        .env("SPAWNCK_SNAPSHOT", &roomy)
+        .env("XDG_RUNTIME_DIR", sb.dir.join("run"))
+        .env("TMPDIR", sb.dir.join("run"))
+        .env("XDG_CONFIG_HOME", sb.dir.join("config"))
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(shell.success());
+    let after = sb
+        .faked(&["check", "--needs", "mem=7G"], &roomy)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(after.code(), Some(75), "the lease must hold after sh exits");
+}
+
+#[test]
+fn refuses_a_lease_directory_it_does_not_own_privately() {
+    use std::os::unix::fs::PermissionsExt;
+    let sb = Sandbox::new("unsafe-dir");
+    let roomy = sb.fake(ROOMY_8G);
+    let uid = unsafe { libc::getuid() };
+    let dir = if cfg!(target_os = "linux") {
+        sb.dir.join("run/spawnck")
+    } else {
+        sb.dir.join(format!("run/spawnck-{uid}"))
+    };
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let victim = sb.dir.join("victim");
+    std::fs::write(&victim, "keep me").unwrap();
+    std::os::unix::fs::symlink(&victim, dir.join("leases")).unwrap();
+    let out = sb
+        .faked(&["check", "--needs", "mem=1G", "--lease", "30s"], &roomy)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(70),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let out = sb
+        .faked(&["check", "--needs", "mem=1G", "--lease", "30s"], &roomy)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(70),
+        "a symlinked lease file must not be followed"
+    );
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep me");
+}
+
+#[test]
 fn a_lease_ends_when_its_process_dies() {
     let sb = Sandbox::new("pid");
     let roomy = sb.fake(ROOMY_8G);
