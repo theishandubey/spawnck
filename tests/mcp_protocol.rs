@@ -4,10 +4,14 @@ use common::*;
 use serde_json::{json, Value};
 
 fn session(sb: &Sandbox, lines: &[String]) -> Vec<Value> {
-    let roomy = sb.fake(ROOMY_8G);
+    session_on(sb, ROOMY_8G, lines)
+}
+
+fn session_on(sb: &Sandbox, snapshot: &str, lines: &[String]) -> Vec<Value> {
+    let snapshot = sb.fake(snapshot);
     let mut input = lines.join("\n").into_bytes();
     input.push(b'\n');
-    let f = run_measured(sb.faked(&["serve"], &roomy), Some(input));
+    let f = run_measured(sb.faked(&["serve"], &snapshot), Some(input));
     assert_eq!(f.code, 0, "{}", String::from_utf8_lossy(&f.stderr));
     String::from_utf8(f.stdout)
         .unwrap()
@@ -165,4 +169,121 @@ fn tool_definitions_fit_the_token_budget() {
         assert_eq!(t["inputSchema"]["type"], "object");
         assert!(t["description"].as_str().unwrap().len() > 20);
     }
+}
+
+fn call(id: u64, tool: &str, arguments: Value) -> String {
+    req(id, "tools/call", json!({"name":tool,"arguments":arguments}))
+}
+
+#[test]
+fn a_long_wait_does_not_hold_up_other_requests() {
+    let sb = Sandbox::new("mcp-concurrent");
+    let started = std::time::Instant::now();
+    let out = session_on(
+        &sb,
+        TIGHT,
+        &[
+            call(1, "wait", json!({"needs":"mem=4G","timeout_s":2})),
+            call(2, "check", json!({"needs":"mem=4G"})),
+            req(3, "ping", json!({})),
+        ],
+    );
+    let ids: Vec<u64> = out.iter().map(|r| r["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids, [2, 3, 1]);
+    assert_eq!(tool_json(&out[2])["timed_out"], true);
+    assert!(started.elapsed() >= std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn a_cancelled_wait_ends_without_a_reply() {
+    let sb = Sandbox::new("mcp-cancel");
+    let started = std::time::Instant::now();
+    let out = session_on(
+        &sb,
+        TIGHT,
+        &[
+            call(1, "wait", json!({"needs":"mem=4G","timeout_s":60})),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}})
+                .to_string(),
+            req(2, "ping", json!({})),
+        ],
+    );
+    let ids: Vec<u64> = out.iter().map(|r| r["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids, [2]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn arguments_that_are_not_understood_are_tool_errors() {
+    let sb = Sandbox::new("mcp-args");
+    let out = session(
+        &sb,
+        &[
+            req(
+                1,
+                "tools/call",
+                json!({"name":"check","arguments":"mem=64G"}),
+            ),
+            call(2, "check", json!({"need":"mem=64G"})),
+            req(3, "tools/call", json!({"name":"check"})),
+        ],
+    );
+    assert_eq!(out[0]["result"]["isError"], true);
+    assert_eq!(out[1]["result"]["isError"], true);
+    let text = out[1]["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("\"need\""), "{text}");
+    assert_eq!(out[2]["result"]["isError"], false);
+}
+
+#[test]
+fn small_protocol_edges() {
+    let sb = Sandbox::new("mcp-edges");
+    let stateless = json!({"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}});
+    let mut exact = req(3, "ping", json!({"pad":""}));
+    let pad = 64 * 1024 - exact.len();
+    exact = req(3, "ping", json!({"pad":"x".repeat(pad)}));
+    assert_eq!(exact.len(), 64 * 1024);
+    let out = session(
+        &sb,
+        &[
+            req(1, "ping", stateless),
+            json!({"jsonrpc":"2.0","id":7,"result":{}}).to_string(),
+            json!({"jsonrpc":"2.0","id":8,"error":{"code":-1,"message":"x"}}).to_string(),
+            exact,
+        ],
+    );
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!(out[0]["result"], json!({"resultType":"complete"}));
+    assert_eq!(
+        (out[1]["id"].as_u64(), out[1]["result"].clone()),
+        (Some(3), json!({}))
+    );
+}
+
+#[test]
+fn config_edits_apply_to_a_running_server() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    let sb = Sandbox::new("mcp-reload");
+    let roomy = sb.fake(ROOMY_8G);
+    let mut child = sb
+        .faked(&["serve"], &roomy)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |id: u64| -> Value {
+        writeln!(stdin, "{}", call(id, "check", json!({}))).unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        tool_json(&serde_json::from_str(&line).unwrap())
+    };
+    assert_eq!(ask(1)["v"], "go");
+    sb.config("[profile.default]\nmem_avail_warn = \"10G\"\nmem_avail_crit = \"9G\"\n");
+    assert_eq!(ask(2)["v"], "deny");
+    drop(ask);
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
 }

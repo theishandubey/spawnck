@@ -114,3 +114,29 @@ fn serve_ten_thousand_calls_and_an_oversized_line() {
     assert_eq!(responses, 10_002);
     assert_under_cap("serve", &f);
 }
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "measure the release build")]
+fn serve_with_every_wait_slot_busy() {
+    let sb = Sandbox::new("mem-serve-waits");
+    let tight = sb.fake(TIGHT);
+    let mut input = Vec::new();
+    for i in 1..=17u32 {
+        input.extend_from_slice(
+            format!(r#"{{"jsonrpc":"2.0","id":{i},"method":"tools/call","params":{{"name":"wait","arguments":{{"needs":"mem=4G","timeout_s":2}}}}}}"#)
+                .as_bytes(),
+        );
+        input.push(b'\n');
+    }
+    let f = run_measured(sb.faked(&["serve"], &tight), Some(input));
+    assert_eq!(f.code, 0, "{}", String::from_utf8_lossy(&f.stderr));
+    let text = String::from_utf8(f.stdout.clone()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 17);
+    assert!(
+        lines[0].contains(r#""id":17"#) && lines[0].contains("too many waits"),
+        "{}",
+        lines[0]
+    );
+    assert_under_cap("serve with 16 waits", &f);
+}
