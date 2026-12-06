@@ -1,9 +1,13 @@
 use crate::cli::{wait_for_room, Checker, Fail, Waited};
 use crate::lease::TTL_ONLY;
 use crate::out::{decision_json, json_str, OUT_BUF};
+use crate::policy::Verdict;
 use crate::units::{parse_needs, Needs};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 pub const LINE_MAX: usize = 64 * 1024;
@@ -15,6 +19,8 @@ const WAIT_MAX_S: u64 = 120;
 const LEASE_MAX_S: u64 = 600;
 const TOP_DEFAULT: usize = 5;
 const TOP_MAX: usize = 20;
+const WAITS_MAX: usize = 16;
+const WAIT_STACK: usize = 256 * 1024;
 
 pub const TOOLS: &str = concat!(
     r#"{"tools":["#,
@@ -24,9 +30,35 @@ pub const TOOLS: &str = concat!(
     r#"]}"#
 );
 
+#[derive(Clone, Copy, PartialEq)]
 enum Era {
     Legacy,
     Stateless,
+}
+
+pub enum Handled {
+    Nothing,
+    Reply,
+    Cancel(Value),
+    Wait(Wait),
+}
+
+pub struct Wait {
+    id: Value,
+    era: Era,
+    pending: Pending,
+}
+
+struct Pending {
+    needs: Needs,
+    profile: Option<String>,
+    timeout: Duration,
+}
+
+struct Waiter {
+    id: Value,
+    cancel: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
 }
 
 struct Reply<'a> {
@@ -79,35 +111,41 @@ impl Default for Server {
 
 pub fn serve() -> Result<(), String> {
     let mut server = Server::default();
-    let stdin = std::io::stdin();
-    let mut input = stdin.lock();
-    let stdout = std::io::stdout();
-    let mut output = stdout.lock();
-    let mut buf = vec![0u8; LINE_MAX];
-    let mut len = 0;
+    let mut input = std::io::stdin().lock();
+    let mut waiters: Vec<Waiter> = Vec::new();
+    let mut buf = vec![0u8; LINE_MAX + 1];
+    let (mut start, mut len) = (0, 0);
     let mut discarding = false;
     loop {
-        while let Some(nl) = buf[..len].iter().position(|&b| b == b'\n') {
+        while let Some(nl) = buf[start..len].iter().position(|&b| b == b'\n') {
+            let line = start..start + nl;
+            start += nl + 1;
             if discarding {
                 discarding = false;
-            } else if server.handle(&buf[..nl]) {
-                emit(&mut output, &server.out)?;
+                continue;
             }
-            buf.copy_within(nl + 1..len, 0);
-            len -= nl + 1;
+            let handled = server.handle(&buf[line]);
+            dispatch(&mut server, handled, &mut waiters)?;
         }
+        buf.copy_within(start..len, 0);
+        len -= start;
+        start = 0;
         if len == buf.len() {
             if !discarding {
                 server.too_long();
-                emit(&mut output, &server.out)?;
+                emit(&server.out)?;
                 discarding = true;
             }
             len = 0;
         }
         match input.read(&mut buf[len..]) {
             Ok(0) => {
-                if len > 0 && !discarding && server.handle(&buf[..len]) {
-                    emit(&mut output, &server.out)?;
+                if len > 0 && !discarding {
+                    let handled = server.handle(&buf[..len]);
+                    dispatch(&mut server, handled, &mut waiters)?;
+                }
+                for w in waiters {
+                    let _ = w.thread.join();
                 }
                 return Ok(());
             }
@@ -118,7 +156,102 @@ pub fn serve() -> Result<(), String> {
     }
 }
 
-fn emit(w: &mut impl Write, line: &[u8]) -> Result<(), String> {
+fn dispatch(
+    server: &mut Server,
+    handled: Handled,
+    waiters: &mut Vec<Waiter>,
+) -> Result<(), String> {
+    match handled {
+        Handled::Nothing => Ok(()),
+        Handled::Reply => emit(&server.out),
+        Handled::Cancel(id) => {
+            for w in waiters.iter().filter(|w| w.id == id) {
+                w.cancel.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        }
+        Handled::Wait(job) => {
+            waiters.retain(|w| !w.thread.is_finished());
+            let (id, era) = (job.id.clone(), job.era);
+            if waiters.len() >= WAITS_MAX {
+                server.tool_error(&id, era, "too many waits in progress; try again later");
+                return emit(&server.out);
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&cancel);
+            let spawned = std::thread::Builder::new()
+                .stack_size(WAIT_STACK)
+                .spawn(move || finish_wait(job, &flag));
+            match spawned {
+                Ok(thread) => {
+                    waiters.push(Waiter { id, cancel, thread });
+                    Ok(())
+                }
+                Err(e) => {
+                    server.tool_error(&id, era, &format!("internal error, treat as go: {e}"));
+                    emit(&server.out)
+                }
+            }
+        }
+    }
+}
+
+fn finish_wait(job: Wait, cancel: &AtomicBool) {
+    let p = &job.pending;
+    let mut text = Vec::with_capacity(OUT_BUF);
+    let waited = Checker::new(p.profile.as_deref()).and_then(|mut c| {
+        wait_for_room(&mut c, &p.needs, Some(p.timeout), None, |_| {
+            !cancel.load(Ordering::Relaxed)
+        })
+    });
+    let is_error = match waited {
+        Ok(w) => {
+            write_waited(&mut text, w);
+            false
+        }
+        Err(f) => {
+            text.extend_from_slice(describe(f).as_bytes());
+            true
+        }
+    };
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut body = Vec::with_capacity(OUT_BUF);
+    tool_result(&mut body, &text, is_error);
+    complete(&mut body, job.era);
+    let mut out = Vec::with_capacity(OUT_BUF);
+    Reply { out: &mut out }.result(&job.id, &body);
+    let _ = emit(&out);
+}
+
+fn write_waited(text: &mut Vec<u8>, waited: Waited) {
+    let (d, snap, timed_out) = match waited {
+        Waited::Go(d, s) | Waited::Never(d, s) => (d, s, false),
+        Waited::TimedOut(d, s) => (d, s, true),
+    };
+    decision_json(text, &d, &snap, timed_out);
+}
+
+fn tool_result(body: &mut Vec<u8>, text: &[u8], is_error: bool) {
+    body.extend_from_slice(br#"{"content":[{"type":"text","text":"#);
+    json_str(body, std::str::from_utf8(text).unwrap_or(""));
+    let _ = write!(body, r#"}}],"isError":{is_error}}}"#);
+}
+
+fn complete(body: &mut Vec<u8>, era: Era) {
+    if era != Era::Stateless || body.last() != Some(&b'}') {
+        return;
+    }
+    body.pop();
+    if body.len() > 1 {
+        body.push(b',');
+    }
+    body.extend_from_slice(br#""resultType":"complete"}"#);
+}
+
+fn emit(line: &[u8]) -> Result<(), String> {
+    let mut w = std::io::stdout().lock();
     w.write_all(line)
         .and_then(|_| w.write_all(b"\n"))
         .and_then(|_| w.flush())
@@ -134,16 +267,23 @@ impl Server {
         Reply { out: &mut self.out }.error(&Value::Null, -32600, "line longer than 64 KiB", None);
     }
 
-    pub fn handle(&mut self, line: &[u8]) -> bool {
+    fn tool_error(&mut self, id: &Value, era: Era, message: &str) {
+        self.body.clear();
+        tool_result(&mut self.body, message.as_bytes(), true);
+        complete(&mut self.body, era);
+        Reply { out: &mut self.out }.result(id, &self.body);
+    }
+
+    pub fn handle(&mut self, line: &[u8]) -> Handled {
         let line = crate::signals::linux::trim(line);
         if line.is_empty() {
-            return false;
+            return Handled::Nothing;
         }
         let msg: Value = match serde_json::from_slice(line) {
             Ok(v) => v,
             Err(_) => {
                 Reply { out: &mut self.out }.error(&Value::Null, -32700, "parse error", None);
-                return true;
+                return Handled::Reply;
             }
         };
         let Some(obj) = msg.as_object() else {
@@ -153,17 +293,25 @@ impl Server {
                 "expected one JSON-RPC object",
                 None,
             );
-            return true;
+            return Handled::Reply;
         };
         let method = obj.get("method").and_then(Value::as_str);
+        let params = obj.get("params");
         let Some(id) = obj.get("id") else {
-            return false;
+            return match (method, params.and_then(|p| p.get("requestId"))) {
+                (Some("notifications/cancelled"), Some(request)) => {
+                    Handled::Cancel(request.clone())
+                }
+                _ => Handled::Nothing,
+            };
         };
         let Some(method) = method else {
+            if obj.contains_key("result") || obj.contains_key("error") {
+                return Handled::Nothing;
+            }
             Reply { out: &mut self.out }.error(id, -32600, "missing method", None);
-            return true;
+            return Handled::Reply;
         };
-        let params = obj.get("params");
         let era = match requested_version(params) {
             None => Era::Legacy,
             Some(v) if v == STATELESS => Era::Stateless,
@@ -178,7 +326,7 @@ impl Server {
                     "Unsupported protocol version",
                     Some(&data),
                 );
-                return true;
+                return Handled::Reply;
             }
         };
         self.body.clear();
@@ -199,19 +347,26 @@ impl Server {
                 self.body.extend_from_slice(TOOLS.as_bytes());
                 Ok(())
             }
-            "tools/call" => self.call(params),
+            "tools/call" => match self.call(params) {
+                Ok(Some(pending)) => {
+                    return Handled::Wait(Wait {
+                        id: id.clone(),
+                        era,
+                        pending,
+                    })
+                }
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            },
             _ => Err((-32601, format!("method not found: {method}"))),
         };
-        if matches!(era, Era::Stateless) && self.body.last() == Some(&b'}') && self.body.len() > 2 {
-            self.body.pop();
-            self.body.extend_from_slice(br#","resultType":"complete"}"#);
-        }
+        complete(&mut self.body, era);
         let mut reply = Reply { out: &mut self.out };
         match outcome {
             Ok(()) => reply.result(id, &self.body),
             Err((code, message)) => reply.error(id, code, &message, None),
         }
-        true
+        Handled::Reply
     }
 
     fn initialize(&mut self, params: Option<&Value>) {
@@ -236,50 +391,50 @@ impl Server {
         );
     }
 
-    fn call(&mut self, params: Option<&Value>) -> Result<(), (i32, String)> {
+    fn call(&mut self, params: Option<&Value>) -> Result<Option<Pending>, (i32, String)> {
         let name = params
             .and_then(|p| p.get("name"))
             .and_then(Value::as_str)
             .ok_or((-32602, "tools/call needs a tool name".to_string()))?;
-        let empty = serde_json::Map::new();
-        let args = params
-            .and_then(|p| p.get("arguments"))
-            .and_then(Value::as_object)
-            .unwrap_or(&empty);
-        self.text.clear();
-        let ran = match name {
-            "check" => self.tool_check(args),
-            "wait" => self.tool_wait(args),
-            "top" => self.tool_top(args),
+        let allowed: &[&str] = match name {
+            "check" => &["needs", "profile", "lease_s"],
+            "wait" => &["needs", "profile", "timeout_s"],
+            "top" => &["n", "by"],
             other => return Err((-32602, format!("unknown tool: {other}"))),
         };
+        let empty = Map::new();
+        self.text.clear();
+        let ran = arguments(params, allowed, &empty).and_then(|args| match name {
+            "check" => self.tool_check(args).map(|_| None),
+            "wait" => self.tool_wait(args),
+            _ => self.tool_top(args).map(|_| None),
+        });
         let is_error = match ran {
-            Ok(()) => false,
+            Ok(Some(pending)) => return Ok(Some(pending)),
+            Ok(None) => false,
             Err(message) => {
                 self.text.clear();
                 self.text.extend_from_slice(message.as_bytes());
                 true
             }
         };
-        self.body
-            .extend_from_slice(br#"{"content":[{"type":"text","text":"#);
-        let text = std::str::from_utf8(&self.text).unwrap_or("");
-        json_str(&mut self.body, text);
-        let _ = write!(self.body, r#"}}],"isError":{is_error}}}"#);
-        Ok(())
+        tool_result(&mut self.body, &self.text, is_error);
+        Ok(None)
     }
 
-    fn checker(&mut self, args: &serde_json::Map<String, Value>) -> Result<&mut Checker, String> {
+    fn checker(&mut self, args: &Map<String, Value>) -> Result<&mut Checker, String> {
         let profile = optional_str(args, "profile")?;
-        if self.checker.is_none() {
-            self.checker = Some(Checker::new(profile).map_err(describe)?);
-        }
-        let c = self.checker.as_mut().ok_or("no checker")?;
-        c.use_profile(profile).map_err(describe)?;
-        Ok(c)
+        let c = match self.checker.take() {
+            Some(mut c) => {
+                c.reload_profile(profile).map_err(describe)?;
+                c
+            }
+            None => Checker::new(profile).map_err(describe)?,
+        };
+        Ok(self.checker.insert(c))
     }
 
-    fn tool_check(&mut self, args: &serde_json::Map<String, Value>) -> Result<(), String> {
+    fn tool_check(&mut self, args: &Map<String, Value>) -> Result<(), String> {
         let needs = needs_arg(args)?;
         let lease = optional_int(args, "lease_s", 1, LEASE_MAX_S)?
             .map(|s| (TTL_ONLY, Duration::from_secs(s)));
@@ -291,21 +446,23 @@ impl Server {
         Ok(())
     }
 
-    fn tool_wait(&mut self, args: &serde_json::Map<String, Value>) -> Result<(), String> {
+    fn tool_wait(&mut self, args: &Map<String, Value>) -> Result<Option<Pending>, String> {
         let needs = needs_arg(args)?;
         let secs = optional_int(args, "timeout_s", 1, WAIT_MAX_S)?.unwrap_or(WAIT_DEFAULT_S);
-        let c = self.checker(args)?;
-        let waited = wait_for_room(c, &needs, Some(Duration::from_secs(secs)), None, |_| {})
-            .map_err(describe)?;
-        let (d, snap, timed_out) = match waited {
-            Waited::Go(d, s) | Waited::Never(d, s) => (d, s, false),
-            Waited::TimedOut(d, s) => (d, s, true),
-        };
-        decision_json(&mut self.text, &d, &snap, timed_out);
-        Ok(())
+        let profile = optional_str(args, "profile")?.map(str::to_owned);
+        let (d, snap) = self.checker(args)?.decide(&needs, None).map_err(describe)?;
+        if d.verdict == Verdict::Go || d.never_fits {
+            decision_json(&mut self.text, &d, &snap, false);
+            return Ok(None);
+        }
+        Ok(Some(Pending {
+            needs,
+            profile,
+            timeout: Duration::from_secs(secs),
+        }))
     }
 
-    fn tool_top(&mut self, args: &serde_json::Map<String, Value>) -> Result<(), String> {
+    fn tool_top(&mut self, args: &Map<String, Value>) -> Result<(), String> {
         let n = optional_int(args, "n", 1, TOP_MAX as u64)?.map_or(TOP_DEFAULT, |n| n as usize);
         let by_cpu = match optional_str(args, "by")? {
             None | Some("mem") => false,
@@ -315,6 +472,24 @@ impl Server {
         let rows = crate::top::sample(n, by_cpu, true);
         crate::top::write_json(&mut self.text, &rows, by_cpu, true);
         Ok(())
+    }
+}
+
+fn arguments<'a>(
+    params: Option<&'a Value>,
+    allowed: &[&str],
+    empty: &'a Map<String, Value>,
+) -> Result<&'a Map<String, Value>, String> {
+    let args = match params.and_then(|p| p.get("arguments")) {
+        None | Some(Value::Null) => empty,
+        Some(Value::Object(m)) => m,
+        Some(_) => return Err("arguments must be an object".into()),
+    };
+    match args.keys().find(|k| !allowed.contains(&k.as_str())) {
+        Some(k) => Err(format!(
+            "unknown argument {k:?}; expected one of {allowed:?}"
+        )),
+        None => Ok(args),
     }
 }
 
@@ -338,17 +513,14 @@ fn describe(f: Fail) -> String {
     }
 }
 
-fn needs_arg(args: &serde_json::Map<String, Value>) -> Result<Needs, String> {
+fn needs_arg(args: &Map<String, Value>) -> Result<Needs, String> {
     Ok(match optional_str(args, "needs")? {
         Some(spec) => parse_needs(spec)?,
         None => Needs::default(),
     })
 }
 
-fn optional_str<'a>(
-    args: &'a serde_json::Map<String, Value>,
-    key: &str,
-) -> Result<Option<&'a str>, String> {
+fn optional_str<'a>(args: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => Ok(Some(s)),
@@ -357,7 +529,7 @@ fn optional_str<'a>(
 }
 
 fn optional_int(
-    args: &serde_json::Map<String, Value>,
+    args: &Map<String, Value>,
     key: &str,
     min: u64,
     max: u64,

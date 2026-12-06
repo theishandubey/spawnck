@@ -209,10 +209,8 @@ impl Checker {
         })
     }
 
-    pub fn use_profile(&mut self, name: Option<&str>) -> Result<(), Fail> {
-        if name.unwrap_or("default") != self.profile.name {
-            self.profile = config::load(name).map_err(usage)?;
-        }
+    pub fn reload_profile(&mut self, name: Option<&str>) -> Result<(), Fail> {
+        self.profile = config::load(name).map_err(usage)?;
         Ok(())
     }
 
@@ -296,10 +294,9 @@ pub fn wait_for_room(
     needs: &Needs,
     timeout: Option<Duration>,
     lease_pid: Option<u32>,
-    mut on_first_wait: impl FnMut(&Decision),
+    mut keep_waiting: impl FnMut(&Decision) -> bool,
 ) -> Result<Waited, Fail> {
     let start = Instant::now();
-    let mut first = true;
     loop {
         let lease = lease_pid.map(|pid| (pid, LEASE_TTL));
         let (d, snap) = c.decide(needs, lease)?;
@@ -313,9 +310,8 @@ pub fn wait_for_room(
         if left == Some(Duration::ZERO) {
             return Ok(Waited::TimedOut(d, snap));
         }
-        if first {
-            on_first_wait(&d);
-            first = false;
+        if !keep_waiting(&d) {
+            return Ok(Waited::TimedOut(d, snap));
         }
         std::thread::sleep(left.map_or(POLL, |l| l.min(POLL)));
     }
@@ -323,12 +319,12 @@ pub fn wait_for_room(
 
 fn wait(o: &Opts) -> Result<i32, Fail> {
     let mut c = Checker::new(o.profile.as_deref())?;
-    let (code, d, snap, timed_out) = match wait_for_room(&mut c, &o.needs, o.timeout, None, |_| {})?
-    {
-        Waited::Go(d, s) => (0, d, s, false),
-        Waited::Never(d, s) => (EXIT_DENY, d, s, false),
-        Waited::TimedOut(d, s) => (EXIT_WAIT, d, s, true),
-    };
+    let (code, d, snap, timed_out) =
+        match wait_for_room(&mut c, &o.needs, o.timeout, None, |_| true)? {
+            Waited::Go(d, s) => (0, d, s, false),
+            Waited::Never(d, s) => (EXIT_DENY, d, s, false),
+            Waited::TimedOut(d, s) => (EXIT_WAIT, d, s, true),
+        };
     print_decision(&d, &snap, o.json, timed_out);
     Ok(code)
 }
@@ -337,7 +333,14 @@ fn run(o: Opts) -> Result<i32, Fail> {
     use std::os::unix::process::CommandExt;
     let mut c = Checker::new(o.profile.as_deref())?;
     let me = std::process::id();
-    let say = |d: &Decision| eprintln!("spawnck: waiting · {}", d.why);
+    let mut said = false;
+    let say = |d: &Decision| {
+        if !said {
+            eprintln!("spawnck: waiting · {}", d.why);
+            said = true;
+        }
+        true
+    };
     match wait_for_room(&mut c, &o.needs, o.timeout, Some(me), say)? {
         Waited::Go(..) => {}
         Waited::Never(d, _) => {
