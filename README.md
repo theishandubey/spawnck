@@ -20,7 +20,8 @@
   <a href="#quick-start">Quick start</a> ·
   <a href="#use-with-ai-agents">AI agents</a> ·
   <a href="#configuration">Configuration</a> ·
-  <a href="#exit-codes">Exit codes</a>
+  <a href="#exit-codes">Exit codes</a> ·
+  <a href="#additional-documentation">Docs</a>
 </p>
 
 ```console
@@ -49,6 +50,21 @@ spawnck puts one question in front of every launch: is there room?
 
 spawnck never kills, pauses or queues anything.
 It only answers.
+
+## Who this project is for
+
+- **People running AI agents** that start sub-agents, builds or tests in parallel on a laptop or workstation.
+- **Script and CI authors** who fan out jobs with `xargs -P`, `make -j` or a queue, and want them to start only when there is room.
+- **Anyone sharing a machine** with containers, local models or other heavy work, who wants a quick answer to "can I start this now?".
+
+## Project dependencies
+
+spawnck is one self-contained binary with nothing to install alongside it.
+
+- Linux with a kernel from 4.20 on, for pressure (PSI) readings. Older kernels work without them.
+- macOS on Apple silicon or Intel. Release builds are tested on the current macOS.
+- Optional: `nvidia-smi` on the `PATH`, to check NVIDIA GPU memory.
+- To build from source: Rust stable.
 
 ## Install
 
@@ -264,18 +280,32 @@ If a signal isn't available on your system, spawnck skips it and decides from th
 
 Prebuilt binaries: Linux x86_64 and aarch64, macOS Apple Silicon and Intel.
 
-## Documentation
+## Troubleshoot
+
+| Issue | Solution |
+| --- | --- |
+| `check` always says wait. | Run `spawnck status` to see which signal is rated warn, then raise that threshold in your config or free some memory. |
+| `spawnck: command not found` after installing. | Add `~/.local/bin` to your `PATH`, or set `SPAWNCK_INSTALL_DIR` to a folder already on it and install again. |
+| A job got go, then the machine ran short. | Give `--needs` and `--lease` so parallel callers can't claim the same memory. See [leases](#leases). |
+| Exit code 64. | spawnck didn't understand the arguments or your config. The message on stderr says which. |
+| `top` shows 0 for some processes on macOS. | macOS hides other users' processes from non-root users. Run it with `sudo` to see them. |
+
+## Additional documentation
 
 - [Configuration](docs/configuration.md): every profile key, its default and value formats.
 - [Output and leases](docs/output.md): exit codes, JSON fields and how leases behave.
 - [MCP server](docs/mcp.md): tools, arguments, limits and protocol support.
 - [How it works](docs/how-it-works.md): the Linux and macOS APIs spawnck reads and how it decides.
 
-## Contributing
+## How to get help
+
+Open an [issue](https://github.com/theishandubey/spawnck/issues) with what you ran, what you expected, and the output of `spawnck status --json`.
+
+## Contributing guidelines
 
 Issues and pull requests are welcome.
-Please open an issue before starting a large change.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) to set up the code, run the tests and open a pull request.
 
-## License
+## Terms of use
 
-MIT
+spawnck is licensed under the [MIT License](LICENSE).
