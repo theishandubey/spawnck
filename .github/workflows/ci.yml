@@ -27,6 +27,28 @@ jobs:
       - name: memory cap and latency (release)
         run: cargo test --release -- --nocapture
 
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - run: cargo llvm-cov --no-report
+      - name: coverage summary
+        run: |
+          cargo llvm-cov report --summary-only > coverage.txt
+          cat coverage.txt
+          {
+            echo "## Test coverage"
+            echo
+            echo '```text'
+            cat coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   cross:
     strategy:
       fail-fast: false
