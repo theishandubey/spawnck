@@ -1,4 +1,4 @@
-use spawnck::top::{classify, rank, root_of, Kind, Proc};
+use spawnck::top::{classify, printable_name, rank, root_of, Kind, Proc};
 use std::time::Duration;
 
 fn p(pid: u32, ppid: u32, comm: &str, rss_m: u64, cpu_ms: u64) -> Proc {
@@ -147,4 +147,26 @@ fn only_the_short_n_flag_sets_the_row_count() {
     assert_eq!(top(&["--n", "3"]), Some(64));
     assert_eq!(top(&["--n=3"]), Some(64));
     assert_eq!(top(&["-n", "3", "--json"]), Some(0));
+}
+
+#[test]
+fn process_names_cannot_reach_the_terminal_raw() {
+    let mut name = String::new();
+    let cases: [(&[u8], &str); 5] = [
+        (b"plain", "plain"),
+        (b"new\nline", "new?line"),
+        (b"tab\tctl\x01\x1b[31m", "tab?ctl??[31m"),
+        (
+            "abcdefghijklmn\u{6f22}".as_bytes()[..15].as_ref(),
+            "abcdefghijklmn\u{fffd}",
+        ),
+        (
+            "\u{fc}n\u{ef}c\u{f8}d\u{e9}".as_bytes(),
+            "\u{fc}n\u{ef}c\u{f8}d\u{e9}",
+        ),
+    ];
+    for (raw, want) in cases {
+        printable_name(raw, &mut name);
+        assert_eq!(name, want, "{raw:?}");
+    }
 }

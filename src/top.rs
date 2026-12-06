@@ -219,8 +219,24 @@ pub fn sample(n: usize, by_cpu: bool, group: bool) -> Vec<Row> {
     rank(&mut table, &before, start.elapsed(), group, by_cpu, n)
 }
 
+pub fn printable_name(raw: &[u8], out: &mut String) {
+    out.clear();
+    for chunk in raw.utf8_chunks() {
+        out.extend(
+            chunk
+                .valid()
+                .chars()
+                .map(|c| if c.is_control() { '?' } else { c }),
+        );
+        if !chunk.invalid().is_empty() {
+            out.push(char::REPLACEMENT_CHARACTER);
+        }
+    }
+}
+
 pub fn write_json(out: &mut Vec<u8>, rows: &[Row], by_cpu: bool, group: bool) {
-    let mut name = [0u8; 64];
+    let mut raw = [0u8; 64];
+    let mut name = String::with_capacity(64);
     let _ = write!(
         out,
         "{{\"by\":\"{}\",\"group\":{group},\"procs\":[",
@@ -231,7 +247,8 @@ pub fn write_json(out: &mut Vec<u8>, rows: &[Row], by_cpu: bool, group: bool) {
             out.push(b',');
         }
         let _ = write!(out, "{{\"pid\":{},\"name\":", r.pid);
-        json_str(out, platform::name(r.pid, &mut name));
+        printable_name(platform::name(r.pid, &mut raw), &mut name);
+        json_str(out, &name);
         let _ = write!(
             out,
             ",\"rss\":\"{}\",\"cpu\":{}",
@@ -247,7 +264,8 @@ pub fn write_json(out: &mut Vec<u8>, rows: &[Row], by_cpu: bool, group: bool) {
 }
 
 fn write_human(out: &mut Vec<u8>, rows: &[Row], group: bool) {
-    let mut name = [0u8; 64];
+    let mut raw = [0u8; 64];
+    let mut name = String::with_capacity(64);
     let _ = write!(
         out,
         "{:>7}  {:<24} {:>7} {:>6}",
@@ -258,7 +276,8 @@ fn write_human(out: &mut Vec<u8>, rows: &[Row], group: bool) {
     }
     out.push(b'\n');
     for r in rows {
-        let label = truncate(platform::name(r.pid, &mut name), 24);
+        printable_name(platform::name(r.pid, &mut raw), &mut name);
+        let label = truncate(&name, 24);
         let _ = write!(
             out,
             "{:>7}  {:<24} {:>7} {:>6.1}",
@@ -350,7 +369,7 @@ mod platform {
         })
     }
 
-    pub fn name(pid: u32, buf: &mut [u8; 64]) -> &str {
+    pub fn name(pid: u32, buf: &mut [u8; 64]) -> &[u8] {
         let mut stat = [0u8; BUF];
         let path = format!("/proc/{pid}/stat");
         let comm = read_into(std::path::Path::new(&path), &mut stat).and_then(|s| {
@@ -361,7 +380,7 @@ mod platform {
         let comm = comm.unwrap_or(b"?");
         let n = comm.len().min(buf.len());
         buf[..n].copy_from_slice(&comm[..n]);
-        std::str::from_utf8(&buf[..n]).unwrap_or("?")
+        &buf[..n]
     }
 }
 
@@ -388,12 +407,12 @@ mod platform {
         }
     }
 
-    pub fn name(pid: u32, buf: &mut [u8; 64]) -> &str {
+    pub fn name(pid: u32, buf: &mut [u8; 64]) -> &[u8] {
         let n = proc_name(pid as i32, buf);
         if n == 0 {
-            return "?";
+            return b"?";
         }
-        std::str::from_utf8(&buf[..n]).unwrap_or("?")
+        &buf[..n]
     }
 }
 
