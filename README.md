@@ -85,6 +85,7 @@ curl -fsSL https://raw.githubusercontent.com/theishandubey/spawnck/main/install.
 The script detects your OS and CPU, downloads the latest release, checks its SHA-256 checksum and installs to `~/.local/bin`, without `sudo`.
 Run it again at any time to upgrade to the newest version.
 Set `SPAWNCK_INSTALL_DIR` to install somewhere else, or `SPAWNCK_VERSION=0.1.0` to install a specific release.
+It prints what it detected and what to run next; set `NO_COLOR=1` to turn colour off.
 
 ### Check the install
 
