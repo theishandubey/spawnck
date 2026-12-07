@@ -44,7 +44,8 @@ else
 fi
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+staged="$dir/.spawnck-install.$$"
+trap 'rm -rf "$tmp"; rm -f "$staged"' EXIT
 trap 'exit 130' INT TERM
 
 echo "downloading $archive"
@@ -57,9 +58,9 @@ got="$(sha "$tmp/$archive")"
 
 tar -xzf "$tmp/$archive" -C "$tmp"
 mkdir -p "$dir"
-cp "$tmp/spawnck" "$dir/spawnck.new"
-chmod 755 "$dir/spawnck.new"
-mv -f "$dir/spawnck.new" "$dir/spawnck"
+cp "$tmp/spawnck" "$staged"
+chmod 755 "$staged"
+mv -f "$staged" "$dir/spawnck"
 
 case ":$PATH:" in
     *":$dir:"*) ;;
