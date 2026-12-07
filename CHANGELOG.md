@@ -15,9 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Install with `curl -fsSL https://spawnck.ishandubey.com/install | sh`; the raw GitHub URL still works.
 - CI skips the Rust jobs for changes that only touch the site.
+- The installer shows the detected OS, CPU and version, a progress bar, the machine's first verdict and next steps.
+- On an Intel shell under Rosetta, the installer picks the native Apple silicon build.
 
 ### Fixed
 
+- Two installs running at once no longer fail with `spawnck.new: File exists`.
 - The Claude Code hook guide shows the wait message with its threshold, as spawnck prints it.
 
 ## [0.1.1] - 2026-12-07
